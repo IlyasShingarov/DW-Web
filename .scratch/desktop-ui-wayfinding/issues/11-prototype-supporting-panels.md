@@ -1,6 +1,6 @@
 Type: prototype
 Status: open
-Blocked by: 03, 05, 08
+Blocked by: 04, 06, 09
 
 # Определить вспомогательные панели игровой сессии
 

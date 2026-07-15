@@ -1,6 +1,6 @@
 Type: grilling
 Status: open
-Blocked by: 01, 08, 09, 10, 11, 13
+Blocked by: 02, 09, 10, 11, 12, 14
 
 # Спроектировать пользовательскую проверку Desktop-релиза
 

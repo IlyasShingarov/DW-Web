@@ -1,6 +1,6 @@
 Type: prototype
 Status: open
-Blocked by: 03, 05, 07, 08
+Blocked by: 04, 06, 08, 09
 
 # Прототипировать игровую историю и интерактивные решения
 

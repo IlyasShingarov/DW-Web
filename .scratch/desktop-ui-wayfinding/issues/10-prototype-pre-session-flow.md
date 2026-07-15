@@ -1,6 +1,6 @@
 Type: prototype
 Status: open
-Blocked by: 03, 05, 06, 07
+Blocked by: 04, 06, 07, 08
 
 # Прототипировать путь до игровой сессии
 

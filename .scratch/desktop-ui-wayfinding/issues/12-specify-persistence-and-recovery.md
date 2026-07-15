@@ -1,6 +1,6 @@
 Type: grilling
 Status: open
-Blocked by: 03, 04, 05, 08
+Blocked by: 04, 05, 06, 09
 
 # Определить сохранение, восстановление и версионирование UI
 

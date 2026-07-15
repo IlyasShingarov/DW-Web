@@ -1,6 +1,6 @@
 Type: prototype
 Status: open
-Blocked by: 04, 07
+Blocked by: 05, 08
 
 # Прототипировать два пресета игрового рабочего пространства
 

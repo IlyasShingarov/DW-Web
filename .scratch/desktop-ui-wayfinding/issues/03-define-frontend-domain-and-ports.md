@@ -1,6 +1,6 @@
 Type: grilling
 Status: open
-Blocked by: 01
+Blocked by: 02
 
 # Определить frontend-модель и порты интеграции
 

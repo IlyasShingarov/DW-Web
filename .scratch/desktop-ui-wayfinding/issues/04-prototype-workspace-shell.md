@@ -1,6 +1,6 @@
 Type: prototype
 Status: open
-Blocked by: 02
+Blocked by: 03
 
 # Прототипировать оболочку рабочего пространства
 

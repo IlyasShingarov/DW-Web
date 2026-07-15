@@ -1,6 +1,6 @@
 Type: prototype
 Status: open
-Blocked by: 01, 06
+Blocked by: 02, 07
 
 # Прототипировать визуальную систему и базовые компоненты
 

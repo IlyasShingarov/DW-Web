@@ -1,6 +1,6 @@
 Type: research
 Status: open
-Blocked by: 02, 07, 08, 09, 10, 11, 12
+Blocked by: 03, 08, 09, 10, 11, 12, 13
 
 # Определить стратегию качества Desktop-клиента
 
