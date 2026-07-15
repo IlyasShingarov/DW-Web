@@ -2,6 +2,8 @@
 
 Issues and PRDs for this repo live as GitHub issues in `IlyasShingarov/DW-Web`. Use the `gh` CLI for all operations.
 
+The shared planning board is [DWEngine Web — Desktop UI](https://github.com/users/IlyasShingarov/projects/1).
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`.

@@ -21,7 +21,7 @@ Status: open
 - Критерий Desktop-проверки: 5–8 пользователей, смешанная группа новичков и знакомых с Dungeon World, не менее 80% самостоятельного выполнения ключевых задач, обе раскладки опробованы, критические проблемы устранены повторной проверкой.
 - Доступность: WCAG 2.2 AA для основных экранов, клавиатурная навигация, видимый focus, reduced motion и альтернативы drag-and-drop.
 - Wayfinding остаётся планированием: тикеты принимают решения и создают дешёвые прототипы для проверки, но не реализуют конечный продукт.
-- Issue tracker: local markdown в `.scratch/desktop-ui-wayfinding/`.
+- Authoritative issue tracker: [GitHub wayfinder map](https://github.com/IlyasShingarov/DW-Web/issues/1). Файлы в `.scratch/desktop-ui-wayfinding/` сохранены как исходный архив миграции.
 
 ## Decisions so far
 
