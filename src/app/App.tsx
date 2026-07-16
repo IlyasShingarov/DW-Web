@@ -1,0 +1,435 @@
+import {
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useState,
+} from 'react';
+import {
+  createCampaignDraft,
+  type CampaignDraft,
+  type CampaignDraftIssues,
+  validateCampaignDraft,
+} from './model/campaignDraft';
+import type {
+  CampaignCenter,
+  CurrentPlayer,
+  FrontendRuntime,
+} from './runtime/contracts';
+
+type BrowserLocation = { pathname: string; search: string };
+type Navigate = (to: string, options?: { replace?: boolean }) => void;
+
+function readLocation(): BrowserLocation {
+  return { pathname: window.location.pathname, search: window.location.search };
+}
+
+function useBrowserNavigation(): [BrowserLocation, Navigate] {
+  const [location, setLocation] = useState(readLocation);
+
+  useEffect(() => {
+    const handlePopState = () => setLocation(readLocation());
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigate = useCallback<Navigate>((to, options) => {
+    window.history[options?.replace ? 'replaceState' : 'pushState'](null, '', to);
+    setLocation(readLocation());
+  }, []);
+
+  return [location, navigate];
+}
+
+function AppLink({
+  to,
+  navigate,
+  children,
+  className,
+}: {
+  to: string;
+  navigate: Navigate;
+  children: ReactNode;
+  className?: string;
+}) {
+  function follow(event: MouseEvent<HTMLAnchorElement>) {
+    if (!event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      navigate(to);
+    }
+  }
+
+  return (
+    <a href={to} onClick={follow} className={className}>
+      {children}
+    </a>
+  );
+}
+
+function Shell({
+  player,
+  navigate,
+  children,
+}: {
+  player: CurrentPlayer | null;
+  navigate: Navigate;
+  children: ReactNode;
+}) {
+  return (
+    <div className="app-shell">
+      <header className="site-header">
+        <AppLink to="/" navigate={navigate} className="brand" children="DWEngine" />
+        <div className="header-state">
+          <span className="connection"><span aria-hidden="true" />Mock runtime · live</span>
+          <span>{player ? player.displayName : 'Гость'}</span>
+        </div>
+      </header>
+      <main>{children}</main>
+    </div>
+  );
+}
+
+export function App({ runtime }: { runtime: FrontendRuntime }) {
+  const [location, navigate] = useBrowserNavigation();
+  const [player, setPlayer] = useState<CurrentPlayer | null | undefined>();
+
+  useEffect(() => {
+    let active = true;
+    void runtime.access.getCurrentPlayer().then((currentPlayer) => {
+      if (active) setPlayer(currentPlayer);
+    });
+    return () => {
+      active = false;
+    };
+  }, [runtime]);
+
+  useEffect(() => {
+    if (player === null && location.pathname === '/campaigns/new') {
+      const returnTo = `${location.pathname}${location.search || '?step=basics'}`;
+      navigate(`/sign-in?returnTo=${encodeURIComponent(returnTo)}`, { replace: true });
+    }
+  }, [location.pathname, location.search, navigate, player]);
+
+  if (player === undefined) {
+    return <div className="boot-state" role="status">Открываем хронику…</div>;
+  }
+
+  let content: ReactNode;
+  if (location.pathname === '/') {
+    content = <Home player={player} navigate={navigate} />;
+  } else if (location.pathname === '/sign-in') {
+    content = (
+      <SignIn
+        runtime={runtime}
+        search={location.search}
+        navigate={navigate}
+        onSignedIn={setPlayer}
+      />
+    );
+  } else if (location.pathname === '/campaigns/new' && player) {
+    content = (
+      <CampaignCreation runtime={runtime} search={location.search} navigate={navigate} />
+    );
+  } else if (/^\/campaigns\/[^/]+$/.test(location.pathname) && player) {
+    content = (
+      <CampaignCenterPage
+        runtime={runtime}
+        campaignId={location.pathname.slice('/campaigns/'.length)}
+      />
+    );
+  } else {
+    content = (
+      <section className="page-card narrow">
+        <p className="eyebrow">Маршрут не найден</p>
+        <h1>Здесь пока нет страницы</h1>
+        <AppLink to="/" navigate={navigate}>Вернуться на главную</AppLink>
+      </section>
+    );
+  }
+
+  return <Shell player={player} navigate={navigate}>{content}</Shell>;
+}
+
+function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Navigate }) {
+  return (
+    <>
+      <section className="hero">
+        <div className="hero-copy">
+          <p className="eyebrow">Совместная повествовательная игра</p>
+          <h1>Истории, которые помнят выбор</h1>
+          <p className="lead">
+            Создайте кампанию, пригласите друзей и храните подтверждённую хронику
+            приключения в одном спокойном рабочем пространстве.
+          </p>
+          <div className="actions">
+            <AppLink
+              to="/campaigns/new?step=basics"
+              navigate={navigate}
+              className="button primary"
+            >
+              Создать кампанию
+            </AppLink>
+            <span className="secondary-note">
+              {player ? `Вы вошли как ${player.displayName}` : 'Вход потребуется перед созданием'}
+            </span>
+          </div>
+        </div>
+        <div className="chronicle-art" aria-hidden="true">
+          <span className="moon" /><span className="tower" /><span className="path" />
+        </div>
+      </section>
+      <section className="feature-strip" aria-label="Возможности">
+        <article><strong>Подтверждённая хроника</strong><span>Факты мира отдельно от черновиков</span></article>
+        <article><strong>Одна кампания — одна команда</strong><span>Владелец остаётся полноценным игроком</span></article>
+        <article><strong>Восстановимый путь</strong><span>Продолжайте с канонического этапа</span></article>
+      </section>
+    </>
+  );
+}
+
+function safeReturnTo(search: string): string {
+  const returnTo = new URLSearchParams(search).get('returnTo');
+  return returnTo && /^\/campaigns\/new(?:\?step=(basics|atmosphere|situation|review))?$/.test(returnTo)
+    ? returnTo
+    : '/';
+}
+
+function SignIn({
+  runtime,
+  search,
+  navigate,
+  onSignedIn,
+}: {
+  runtime: FrontendRuntime;
+  search: string;
+  navigate: Navigate;
+  onSignedIn: (player: CurrentPlayer) => void;
+}) {
+  const [pending, setPending] = useState(false);
+
+  async function signIn() {
+    setPending(true);
+    const player = await runtime.access.signInMock({ identityId: 'new-owner' });
+    onSignedIn(player);
+    navigate(safeReturnTo(search), { replace: true });
+  }
+
+  return (
+    <section className="page-card narrow sign-in-card">
+      <p className="eyebrow">Демо-доступ</p>
+      <h1>Mock-вход</h1>
+      <p>Выберите тестовую личность. Реальная авторизация появится за тем же портом доступа.</p>
+      <button className="identity-card" type="button" aria-label="Войти как Алексей" onClick={() => void signIn()} disabled={pending}>
+        <span className="avatar" aria-hidden="true">А</span>
+        <span><strong>Алексей</strong><small>Новый игрок</small></span>
+        <span className="identity-action">{pending ? 'Входим…' : 'Войти как Алексей'}</span>
+      </button>
+      <p className="privacy-note">Mock-вход хранится только в локальном сценарии этого браузера.</p>
+    </section>
+  );
+}
+
+const steps = ['basics', 'atmosphere', 'situation', 'review'] as const;
+type CreationStep = (typeof steps)[number];
+
+function stepFrom(search: string): CreationStep {
+  const step = new URLSearchParams(search).get('step');
+  return steps.includes(step as CreationStep) ? (step as CreationStep) : 'basics';
+}
+
+function CampaignCreation({
+  runtime,
+  search,
+  navigate,
+}: {
+  runtime: FrontendRuntime;
+  search: string;
+  navigate: Navigate;
+}) {
+  const step = stepFrom(search);
+  const [draft, setDraft] = useState<CampaignDraft>(createCampaignDraft);
+  const [issues, setIssues] = useState<CampaignDraftIssues>({});
+  const [commandId, setCommandId] = useState(() => crypto.randomUUID());
+  const [commandState, setCommandState] = useState<'draft' | 'submitting' | 'rejected'>('draft');
+
+  function update<K extends keyof CampaignDraft>(field: K, value: CampaignDraft[K]) {
+    setDraft((current) => ({ ...current, [field]: value }));
+    setIssues((current) => ({ ...current, [field]: undefined }));
+  }
+
+  function go(to: CreationStep) {
+    navigate(`/campaigns/new?step=${to}`);
+  }
+
+  function continueFromBasics(event: FormEvent) {
+    event.preventDefault();
+    const allIssues = validateCampaignDraft(draft);
+    const nextIssues = { name: allIssues.name, maxPlayers: allIssues.maxPlayers };
+    setIssues(nextIssues);
+    if (!nextIssues.name && !nextIssues.maxPlayers) go('atmosphere');
+  }
+
+  function continueFromAtmosphere(event: FormEvent) {
+    event.preventDefault();
+    const allIssues = validateCampaignDraft(draft);
+    const nextIssues = { tone: allIssues.tone, contentLimits: allIssues.contentLimits };
+    setIssues(nextIssues);
+    if (!nextIssues.tone && !nextIssues.contentLimits) go('situation');
+  }
+
+  function continueFromSituation(event: FormEvent) {
+    event.preventDefault();
+    const allIssues = validateCampaignDraft(draft);
+    setIssues({ initialSituation: allIssues.initialSituation });
+    if (!allIssues.initialSituation) go('review');
+  }
+
+  async function submitCampaign() {
+    const allIssues = validateCampaignDraft(draft);
+    if (Object.keys(allIssues).length > 0) {
+      setIssues(allIssues);
+      go(allIssues.name || allIssues.maxPlayers ? 'basics' : allIssues.tone || allIssues.contentLimits ? 'atmosphere' : 'situation');
+      return;
+    }
+
+    setCommandState('submitting');
+    const result = await runtime.campaigns.createCampaign({ commandId, payload: draft });
+    if (result.kind === 'confirmed') {
+      navigate(`/campaigns/${result.campaignId}`, { replace: true });
+    } else {
+      setCommandState('rejected');
+      setCommandId(crypto.randomUUID());
+    }
+  }
+
+  return (
+    <section className="creation-layout">
+      <aside className="creation-sidebar">
+        <p className="eyebrow">Новая кампания</p>
+        <ol>
+          <Step active={step === 'basics'} done={steps.indexOf(step) > 0} number="01" label="Основа" />
+          <Step active={step === 'atmosphere'} done={steps.indexOf(step) > 1} number="02" label="Тон и границы" />
+          <Step active={step === 'situation'} done={steps.indexOf(step) > 2} number="03" label="Завязка" />
+          <Step active={step === 'review'} done={false} number="04" label="Проверка" />
+        </ol>
+        <p className="sidebar-note">Кампания изменится только после подтверждения последнего шага.</p>
+      </aside>
+      <div className="creation-card">
+        {step === 'basics' && (
+          <form onSubmit={continueFromBasics} noValidate>
+            <p className="step-count">Шаг 1 из 4</p><h1>Основа кампании</h1>
+            <p className="form-intro">Название и правила можно уточнить позже в центре кампании.</p>
+            <Field label="Название кампании" issue={issues.name}>
+              <input autoFocus value={draft.name} onChange={(event) => update('name', event.target.value)} aria-invalid={Boolean(issues.name)} />
+            </Field>
+            <div className="field-grid">
+              <Field label="Максимум игроков" issue={issues.maxPlayers}>
+                <input type="number" min="2" max="8" value={draft.maxPlayers} onChange={(event) => update('maxPlayers', Number(event.target.value))} aria-invalid={Boolean(issues.maxPlayers)} />
+              </Field>
+              <Field label="Версия правил">
+                <select value={draft.rulesVersion} onChange={(event) => update('rulesVersion', event.target.value as CampaignDraft['rulesVersion'])}>
+                  <option value="dw-classic">Dungeon World · классика</option>
+                  <option value="dw-revised">Dungeon World · обновлённая</option>
+                </select>
+              </Field>
+            </div>
+            <FormActions><span /><button className="button primary" type="submit">Продолжить</button></FormActions>
+          </form>
+        )}
+        {step === 'atmosphere' && (
+          <form onSubmit={continueFromAtmosphere} noValidate>
+            <p className="step-count">Шаг 2 из 4</p><h1>Тон и границы</h1>
+            <p className="form-intro">Безопасные исходные договорённости уже заполнены — измените их вместе с группой.</p>
+            <Field label="Тон приключения" issue={issues.tone}>
+              <input autoFocus value={draft.tone} onChange={(event) => update('tone', event.target.value)} aria-invalid={Boolean(issues.tone)} />
+            </Field>
+            <Field label="Ограничения контента" issue={issues.contentLimits}>
+              <textarea rows={4} value={draft.contentLimits} onChange={(event) => update('contentLimits', event.target.value)} aria-invalid={Boolean(issues.contentLimits)} />
+            </Field>
+            <FormActions><button className="button ghost" type="button" onClick={() => go('basics')}>Назад</button><button className="button primary" type="submit">Продолжить</button></FormActions>
+          </form>
+        )}
+        {step === 'situation' && (
+          <form onSubmit={continueFromSituation} noValidate>
+            <p className="step-count">Шаг 3 из 4</p><h1>Начальная ситуация</h1>
+            <p className="form-intro">Дайте группе конкретную угрозу, место или вопрос, с которого начнётся первая сессия.</p>
+            <Field label="Что происходит в начале?" issue={issues.initialSituation}>
+              <textarea autoFocus rows={7} value={draft.initialSituation} onChange={(event) => update('initialSituation', event.target.value)} aria-invalid={Boolean(issues.initialSituation)} />
+            </Field>
+            <FormActions><button className="button ghost" type="button" onClick={() => go('atmosphere')}>Назад</button><button className="button primary" type="submit">Проверить</button></FormActions>
+          </form>
+        )}
+        {step === 'review' && (
+          <div>
+            <p className="step-count">Шаг 4 из 4</p><h1>Проверьте кампанию</h1>
+            <p className="form-intro">До подтверждения это только черновик и он не меняет состояние кампании.</p>
+            {commandState === 'submitting' && <div className="command-state pending" role="status">Создаём кампанию и ждём подтверждения runtime…</div>}
+            {commandState === 'rejected' && <div className="command-state rejected" role="alert"><strong>Кампанию сейчас создать не удалось.</strong> Черновик сохранён на экране — проверьте данные и повторите вручную.</div>}
+            <dl className="review-list">
+              <Review label="Название" value={draft.name} />
+              <Review label="Игроков" value={`До ${draft.maxPlayers}`} />
+              <Review label="Правила" value={draft.rulesVersion === 'dw-classic' ? 'Dungeon World · классика' : 'Dungeon World · обновлённая'} />
+              <Review label="Тон" value={draft.tone} />
+              <Review label="Границы" value={draft.contentLimits} />
+              <Review label="Завязка" value={draft.initialSituation} />
+            </dl>
+            <FormActions><button className="button ghost" type="button" onClick={() => go('situation')} disabled={commandState === 'submitting'}>Назад</button><button className="button primary" type="button" onClick={() => void submitCampaign()} disabled={commandState === 'submitting'}>{commandState === 'submitting' ? 'Создаём…' : 'Создать кампанию'}</button></FormActions>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Step({ active, done, number, label }: { active: boolean; done: boolean; number: string; label: string }) {
+  return <li className={active ? 'active' : done ? 'done' : ''}><span>{done ? '✓' : number}</span>{label}</li>;
+}
+
+function Field({ label, issue, children }: { label: string; issue?: string; children: ReactNode }) {
+  return <div className="field"><label><span>{label}</span>{children}</label>{issue && <small className="field-error">{issue}</small>}</div>;
+}
+
+function FormActions({ children }: { children: ReactNode }) {
+  return <div className="form-actions">{children}</div>;
+}
+
+function Review({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
+}
+
+function CampaignCenterPage({ runtime, campaignId }: { runtime: FrontendRuntime; campaignId: string }) {
+  const [campaign, setCampaign] = useState<CampaignCenter | null>();
+
+  useEffect(() => {
+    let active = true;
+    void runtime.campaignCenter.getCampaignCenter(campaignId).then(
+      (value) => active && setCampaign(value),
+      () => active && setCampaign(null),
+    );
+    return () => { active = false; };
+  }, [campaignId, runtime]);
+
+  if (campaign === undefined) return <div className="boot-state" role="status">Загружаем подтверждённый центр…</div>;
+  if (campaign === null) return <section className="page-card narrow"><h1>Кампания не найдена</h1></section>;
+
+  return (
+    <section className="campaign-center">
+      <div className="center-heading">
+        <div><p className="eyebrow">Центр подготовки</p><h1>{campaign.name}</h1><p className="lead">Первая глава начинается с подготовки группы.</p></div>
+        <span className="confirmed-badge"><span aria-hidden="true">✓</span>Подтверждено</span>
+      </div>
+      <div className="center-grid">
+        <article className="center-primary">
+          <p className="card-kicker">Следующий шаг</p><h2>Соберите героев</h2>
+          <p>Создайте своего персонажа или пригласите игроков. Владелец кампании остаётся участником группы.</p>
+          <div className="actions"><button className="button primary" type="button">Создать персонажа</button><button className="button ghost" type="button">Приглашения</button></div>
+        </article>
+        <aside className="campaign-facts">
+          <h2>О кампании</h2>
+          <dl><Review label="Этап" value="Подготовка" /><Review label="Мест в группе" value={String(campaign.maxPlayers)} /><Review label="Тон" value={campaign.tone} /><Review label="Начальная ситуация" value={campaign.initialSituation} /></dl>
+        </aside>
+      </div>
+    </section>
+  );
+}

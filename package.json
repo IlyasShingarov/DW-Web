@@ -1,26 +1,48 @@
 {
-  "name": "dwengine-admin-mode-prototype",
+  "name": "dwengine-web",
   "private": true,
-  "version": "0.0.0-prototype",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "dev": "vite --host 127.0.0.1",
     "prototype:admin": "vite --host 127.0.0.1",
     "prototype:panels": "vite --host 127.0.0.1",
     "prototype:entry": "vite --host 127.0.0.1",
     "prototype:history": "vite --host 127.0.0.1",
     "prototype:workspace": "vite --host 127.0.0.1",
+    "typecheck": "tsc -b",
+    "test": "vitest run --project unit --project component",
+    "test:unit": "vitest run --project unit",
+    "test:component": "vitest run --project component",
+    "test:browser": "vitest run --project browser",
+    "test:journey": "playwright test --project=chromium",
+    "check:bundle": "node scripts/check-bundle-budget.mjs",
+    "test:all": "npm run typecheck && npm test && npm run test:browser && npm run build && npm run check:bundle && npm run test:journey",
     "build": "tsc -b && vite build"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",
+    "dexie": "^4.4.4",
     "react": "latest",
     "react-aria-components": "latest",
     "react-dom": "latest",
     "vite": "latest"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.12.1",
+    "@playwright/test": "^1.61.1",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^26.1.1",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "typescript": "latest"
+    "@vitest/browser-playwright": "^4.1.10",
+    "@vitest/coverage-v8": "^4.1.10",
+    "fake-indexeddb": "^6.2.5",
+    "jsdom": "^29.1.1",
+    "playwright": "^1.61.1",
+    "typescript": "latest",
+    "vitest": "^4.1.10"
   }
 }

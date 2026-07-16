@@ -1,3 +1,7 @@
 node_modules/
 dist/
 *.tsbuildinfo
+.vitest-attachments/
+playwright-report/
+test-results/
+src/**/__screenshots__/
