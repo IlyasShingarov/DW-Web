@@ -4,4 +4,5 @@ dist/
 .vitest-attachments/
 playwright-report/
 test-results/
+coverage/
 src/**/__screenshots__/

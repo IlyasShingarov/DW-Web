@@ -28,6 +28,10 @@ export type CreateCampaignCommand = {
 
 export type CreateCampaignResult =
   | {
+      kind: 'accepted';
+      commandId: string;
+    }
+  | {
       kind: 'confirmed';
       commandId: string;
       campaignId: string;
@@ -69,6 +73,7 @@ export interface AccessPort {
 export interface CampaignDiscoveryPort {
   listCampaigns(): Promise<CampaignSummary[]>;
   createCampaign(command: CreateCampaignCommand): Promise<CreateCampaignResult>;
+  lookupCommand(commandId: string): Promise<CreateCampaignResult | { kind: 'unknown' }>;
 }
 
 export interface CampaignCenterPort {
@@ -82,14 +87,8 @@ export interface NavigationPort {
 export type RuntimeTraceEntry = {
   operation: string;
   commandId?: string;
-  outcome: 'requested' | 'confirmed' | 'rejected';
+  outcome: 'requested' | 'accepted' | 'confirmed' | 'rejected';
 };
-
-export interface ScenarioControl {
-  getTrace(): RuntimeTraceEntry[];
-  runUntilIdle(): Promise<void>;
-  assertSatisfied(): void;
-}
 
 export type FrontendRuntime = {
   access: AccessPort;

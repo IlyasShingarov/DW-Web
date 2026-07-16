@@ -2,9 +2,12 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from './App';
+import { MemoryFrontendRepositories } from './repositories/localRepositories';
 import { MemoryRuntimeStateStore } from './runtime/runtimeStateStore';
 import { newOwnerScenario } from './runtime/scenarios';
 import { createStatefulMockRuntime } from './runtime/statefulMockRuntime';
+import type { FrontendRuntime } from './runtime/contracts';
+import { createScenarioHarness } from '../test/scenarioHarness';
 
 function createRuntime(options: Parameters<typeof newOwnerScenario>[0] = {}) {
   return createStatefulMockRuntime({
@@ -14,9 +17,17 @@ function createRuntime(options: Parameters<typeof newOwnerScenario>[0] = {}) {
   });
 }
 
-async function reachReview(runtime: ReturnType<typeof createRuntime>) {
+function createHarness(options: Parameters<typeof newOwnerScenario>[0] = {}) {
+  return createScenarioHarness({
+    manifest: newOwnerScenario(options),
+    runId: crypto.randomUUID(),
+    store: new MemoryRuntimeStateStore(),
+  });
+}
+
+async function reachReview(runtime: FrontendRuntime) {
   const user = userEvent.setup();
-  render(<App runtime={runtime} />);
+  render(<App runtime={runtime} repositories={new MemoryFrontendRepositories()} />);
 
   await user.click(await screen.findByRole('link', { name: 'Создать кампанию' }));
   expect(await screen.findByRole('heading', { name: 'Mock-вход' })).toBeVisible();
@@ -50,7 +61,7 @@ describe('campaign creation UI seam', () => {
   it('keeps the protected creation intent through mock sign-in', async () => {
     const runtime = createRuntime();
     const user = userEvent.setup();
-    render(<App runtime={runtime} />);
+    render(<App runtime={runtime} repositories={new MemoryFrontendRepositories()} />);
 
     expect(await screen.findByRole('heading', { name: 'Истории, которые помнят выбор' })).toBeVisible();
     await user.click(screen.getByRole('link', { name: 'Создать кампанию' }));
@@ -63,18 +74,22 @@ describe('campaign creation UI seam', () => {
   });
 
   it('shows pending separately and enters the confirmed campaign center', async () => {
-    const runtime = createRuntime({ autoRunCommands: false });
-    const user = await reachReview(runtime);
+    const harness = createHarness();
+    const user = await reachReview(harness.runtime);
 
     await user.click(screen.getByRole('button', { name: 'Создать кампанию' }));
     expect(screen.getByRole('status')).toHaveTextContent('Создаём кампанию');
     expect(screen.getByRole('button', { name: 'Создаём…' })).toBeDisabled();
 
-    await runtime.scenario.runUntilIdle();
+    await harness.control.runNext();
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Команда принята'),
+    );
+    await harness.control.runUntilIdle();
     expect(await screen.findByText('Подтверждено')).toBeVisible();
     expect(screen.getByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
     expect(window.location.pathname).toMatch(/^\/campaigns\/campaign-/);
-    runtime.scenario.assertSatisfied();
+    harness.control.assertSatisfied();
   });
 
   it('keeps the draft visible after a typed rejection', async () => {
@@ -87,5 +102,26 @@ describe('campaign creation UI seam', () => {
     );
     expect(screen.getByText('Тени над Дорвилем')).toBeVisible();
     await waitFor(() => expect(window.location.pathname).toBe('/campaigns/new'));
+  });
+
+  it('restores the creation draft for the same player', async () => {
+    const runtime = createRuntime();
+    const repositories = new MemoryFrontendRepositories();
+    await runtime.access.signInMock({ identityId: 'new-owner' });
+    window.history.replaceState(null, '', '/campaigns/new?step=basics');
+    const firstRender = render(<App runtime={runtime} repositories={repositories} />);
+    const name = await screen.findByLabelText('Название кампании');
+    await userEvent.setup().type(name, 'Сохранённая хроника');
+    await waitFor(async () =>
+      expect(await repositories.campaignCreationDrafts.load('player-new-owner')).toMatchObject({
+        draft: { name: 'Сохранённая хроника' },
+      }),
+    );
+    firstRender.unmount();
+
+    render(<App runtime={runtime} repositories={repositories} />);
+    expect(await screen.findByLabelText('Название кампании')).toHaveValue(
+      'Сохранённая хроника',
+    );
   });
 });

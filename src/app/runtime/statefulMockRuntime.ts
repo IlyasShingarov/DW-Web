@@ -3,7 +3,6 @@ import type {
   CreateCampaignResult,
   FrontendRuntime,
   RuntimeTraceEntry,
-  ScenarioControl,
 } from './contracts';
 import {
   createEmptyRuntimeState,
@@ -12,14 +11,15 @@ import {
 } from './runtimeStateStore';
 import type { NewOwnerScenarioManifest } from './scenarios';
 
-type RuntimeOptions = {
+export type RuntimeOptions = {
   manifest: NewOwnerScenarioManifest;
   runId: string;
   store: RuntimeStateStore;
 };
 
-export type StatefulMockRuntime = FrontendRuntime & {
-  scenario: ScenarioControl;
+export type RuntimeExecution = {
+  schedule(task: () => Promise<void>): void;
+  record(entry: RuntimeTraceEntry): void;
 };
 
 function campaignIdFor(commandId: string): string {
@@ -31,21 +31,18 @@ export function createStatefulMockRuntime({
   manifest,
   runId,
   store,
-}: RuntimeOptions): StatefulMockRuntime {
+}: RuntimeOptions, execution?: RuntimeExecution): FrontendRuntime {
   if (manifest.schemaVersion !== 1) {
     throw new Error(`Unsupported scenario schema: ${manifest.schemaVersion}`);
   }
 
   const namespace = `${manifest.scenarioId}:v${manifest.schemaVersion}:${runId}`;
-  const trace: RuntimeTraceEntry[] = [];
-  const pendingTasks: Array<() => Promise<void>> = [];
   const pendingCommands = new Map<string, Promise<CreateCampaignResult>>();
-
-  async function runUntilIdle(): Promise<void> {
-    while (pendingTasks.length > 0) {
-      await pendingTasks.shift()?.();
-    }
-  }
+  const pendingConfirmations = new Map<string, Promise<CreateCampaignResult>>();
+  const runtimeExecution: RuntimeExecution = execution ?? {
+    schedule: (task) => queueMicrotask(() => void task()),
+    record: () => undefined,
+  };
 
   async function readState(): Promise<RuntimeState> {
     return (await store.load(namespace)) ?? createEmptyRuntimeState();
@@ -99,7 +96,7 @@ export function createStatefulMockRuntime({
         const pending = pendingCommands.get(command.commandId);
         if (pending) return pending;
 
-        trace.push({
+        runtimeExecution.record({
           operation: 'createCampaign',
           commandId: command.commandId,
           outcome: 'requested',
@@ -109,14 +106,14 @@ export function createStatefulMockRuntime({
           resolveCommand = resolve;
         });
         pendingCommands.set(command.commandId, commandResult);
-        pendingTasks.push(async () => {
+        runtimeExecution.schedule(async () => {
           const state = await readState();
           const player = await currentPlayer(state);
-          let result: CreateCampaignResult;
+          let immediateResult: CreateCampaignResult | null = null;
 
           const issues = validateCampaignDraft(command.payload);
           if (!player) {
-            result = {
+            immediateResult = {
               kind: 'rejected',
               commandId: command.commandId,
               problem: {
@@ -126,7 +123,7 @@ export function createStatefulMockRuntime({
               },
             };
           } else if (Object.keys(issues).length > 0) {
-            result = {
+            immediateResult = {
               kind: 'rejected',
               commandId: command.commandId,
               problem: {
@@ -139,46 +136,82 @@ export function createStatefulMockRuntime({
                 })),
               },
             };
-          } else if (manifest.createCampaign === 'rejected') {
-            result = {
-              kind: 'rejected',
-              commandId: command.commandId,
-              problem: {
-                code: 'campaign.create.unavailable',
-                category: 'dependency',
-                retry: 'manual',
-              },
-            };
           } else {
-            const campaignId = campaignIdFor(command.commandId);
-            state.position += 1;
-            state.campaigns[campaignId] = {
-              campaignId,
-              name: command.payload.name.trim(),
-              phase: 'preparation',
-              ownerId: player.playerId,
-              memberIds: [player.playerId],
-              maxPlayers: command.payload.maxPlayers,
-              rulesVersion: command.payload.rulesVersion,
-              tone: command.payload.tone.trim(),
-              contentLimits: command.payload.contentLimits.trim(),
-              initialSituation: command.payload.initialSituation.trim(),
-              capabilities: {
-                canCreateCharacter: true,
-                canManageInvitations: true,
-              },
-            };
-            result = {
-              kind: 'confirmed',
+            const accepted: CreateCampaignResult = {
+              kind: 'accepted',
               commandId: command.commandId,
-              campaignId,
-              eventIds: [`event-campaign-created-${state.position}`],
-              position: String(state.position),
             };
+            state.commandResults[command.commandId] = accepted;
+            runtimeExecution.record({
+              operation: 'createCampaign',
+              commandId: command.commandId,
+              outcome: 'accepted',
+            });
+            await store.save(namespace, state);
+
+            let resolveConfirmation!: (result: CreateCampaignResult) => void;
+            const confirmation = new Promise<CreateCampaignResult>((resolve) => {
+              resolveConfirmation = resolve;
+            });
+            pendingConfirmations.set(command.commandId, confirmation);
+            runtimeExecution.schedule(async () => {
+              const confirmationState = await readState();
+              let finalResult: CreateCampaignResult;
+              if (manifest.createCampaign === 'rejected') {
+                finalResult = {
+                  kind: 'rejected',
+                  commandId: command.commandId,
+                  problem: {
+                    code: 'campaign.create.unavailable',
+                    category: 'dependency',
+                    retry: 'manual',
+                  },
+                };
+              } else {
+                const campaignId = campaignIdFor(command.commandId);
+                confirmationState.position += 1;
+                confirmationState.campaigns[campaignId] = {
+                  campaignId,
+                  name: command.payload.name.trim(),
+                  phase: 'preparation',
+                  ownerId: player.playerId,
+                  memberIds: [player.playerId],
+                  maxPlayers: command.payload.maxPlayers,
+                  rulesVersion: command.payload.rulesVersion,
+                  tone: command.payload.tone.trim(),
+                  contentLimits: command.payload.contentLimits.trim(),
+                  initialSituation: command.payload.initialSituation.trim(),
+                  capabilities: {
+                    canCreateCharacter: true,
+                    canManageInvitations: true,
+                  },
+                };
+                finalResult = {
+                  kind: 'confirmed',
+                  commandId: command.commandId,
+                  campaignId,
+                  eventIds: [`event-campaign-created-${confirmationState.position}`],
+                  position: String(confirmationState.position),
+                };
+              }
+              confirmationState.commandResults[command.commandId] = finalResult;
+              runtimeExecution.record({
+                operation: 'createCampaign',
+                commandId: command.commandId,
+                outcome: finalResult.kind,
+              });
+              await store.save(namespace, confirmationState);
+              pendingConfirmations.delete(command.commandId);
+              resolveConfirmation(finalResult);
+            });
+            pendingCommands.delete(command.commandId);
+            resolveCommand(accepted);
+            return;
           }
 
+          const result = immediateResult!;
           state.commandResults[command.commandId] = result;
-          trace.push({
+          runtimeExecution.record({
             operation: 'createCampaign',
             commandId: command.commandId,
             outcome: result.kind,
@@ -187,8 +220,13 @@ export function createStatefulMockRuntime({
           pendingCommands.delete(command.commandId);
           resolveCommand(result);
         });
-        if (manifest.autoRunCommands) queueMicrotask(() => void runUntilIdle());
         return commandResult;
+      },
+      async lookupCommand(commandId) {
+        const pending = pendingConfirmations.get(commandId);
+        if (pending) return pending;
+        const state = await readState();
+        return state.commandResults[commandId] ?? { kind: 'unknown' as const };
       },
     },
     campaignCenter: {
@@ -211,17 +249,6 @@ export function createStatefulMockRuntime({
           candidate.memberIds.includes(player.playerId),
         );
         return campaign ? `/campaigns/${campaign.campaignId}` : '/';
-      },
-    },
-    scenario: {
-      getTrace: () => structuredClone(trace),
-      runUntilIdle,
-      assertSatisfied() {
-        for (const expected of manifest.expectedCommands) {
-          if (!trace.some((entry) => entry.operation === expected)) {
-            throw new Error(`Expected command was not used: ${expected}`);
-          }
-        }
       },
     },
   };

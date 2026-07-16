@@ -7,8 +7,81 @@ import {
 } from './runtimeStateStore';
 import { newOwnerScenario } from './scenarios';
 import { createStatefulMockRuntime } from './statefulMockRuntime';
+import type { CreateCampaignCommand, FrontendRuntime } from './contracts';
+
+async function createCampaign(
+  runtime: FrontendRuntime,
+  command: CreateCampaignCommand,
+) {
+  const result = await runtime.campaigns.createCampaign(command);
+  return result.kind === 'accepted'
+    ? runtime.campaigns.lookupCommand(command.commandId)
+    : result;
+}
 
 describe('FrontendRuntime adapter contract', () => {
+  it('rejects unsupported scenario schemas at the adapter boundary', () => {
+    expect(() =>
+      createStatefulMockRuntime({
+        manifest: { ...newOwnerScenario(), schemaVersion: 2 } as never,
+        runId: 'unsupported-schema',
+        store: new MemoryRuntimeStateStore(),
+      }),
+    ).toThrow('Unsupported scenario schema: 2');
+  });
+
+  it('enforces identity and authorization independently of the UI', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: newOwnerScenario(),
+      runId: 'contract-authorization',
+      store: new MemoryRuntimeStateStore(),
+    });
+    await expect(runtime.access.signInMock({ identityId: 'intruder' })).rejects.toThrow(
+      'Unknown mock identity',
+    );
+    const command = {
+      commandId: 'guest-command',
+      payload: {
+        ...createCampaignDraft(),
+        name: 'Гостевая кампания',
+        initialSituation: 'Эта команда не должна изменить состояние.',
+      },
+    };
+    await expect(createCampaign(runtime, command)).resolves.toMatchObject({
+      kind: 'rejected',
+      problem: { code: 'access.sign-in-required' },
+    });
+    await expect(runtime.campaigns.lookupCommand('missing-command')).resolves.toEqual({
+      kind: 'unknown',
+    });
+  });
+
+  it('returns field issues from runtime validation', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: newOwnerScenario(),
+      runId: 'contract-validation',
+      store: new MemoryRuntimeStateStore(),
+    });
+    await runtime.access.signInMock({ identityId: 'new-owner' });
+    const result = await createCampaign(runtime, {
+      commandId: 'invalid-command',
+      payload: createCampaignDraft(),
+    });
+    expect(result).toMatchObject({
+      kind: 'rejected',
+      problem: {
+        code: 'campaign.create.validation',
+        fieldIssues: [
+          { path: 'name', code: 'campaign.name.invalid' },
+          { path: 'initialSituation', code: 'campaign.initialSituation.invalid' },
+        ],
+      },
+    });
+    await runtime.access.signOut();
+    await expect(runtime.access.getCurrentPlayer()).resolves.toBeNull();
+    await expect(runtime.navigation.getCanonicalRoute()).resolves.toBe('/');
+  });
+
   it('confirms campaign creation with the creator as owner and member', async () => {
     const runtime = createStatefulMockRuntime({
       manifest: newOwnerScenario(),
@@ -26,7 +99,7 @@ describe('FrontendRuntime adapter contract', () => {
       },
     };
 
-    const result = await runtime.campaigns.createCampaign(command);
+    const result = await createCampaign(runtime, command);
     expect(result).toMatchObject({
       kind: 'confirmed',
       commandId: command.commandId,
@@ -65,8 +138,8 @@ describe('FrontendRuntime adapter contract', () => {
       },
     };
 
-    const first = await runtime.campaigns.createCampaign(command);
-    const repeated = await runtime.campaigns.createCampaign(command);
+    const first = await createCampaign(runtime, command);
+    const repeated = await createCampaign(runtime, command);
     expect(repeated).toEqual(first);
     await expect(runtime.campaigns.listCampaigns()).resolves.toHaveLength(1);
 
@@ -87,7 +160,7 @@ describe('FrontendRuntime adapter contract', () => {
     });
     await runtime.access.signInMock({ identityId: 'new-owner' });
 
-    const result = await runtime.campaigns.createCampaign({
+    const result = await createCampaign(runtime, {
       commandId: 'rejected-command',
       payload: {
         ...createCampaignDraft(),
@@ -117,7 +190,7 @@ describe('FrontendRuntime adapter contract', () => {
     };
     const runtime = createStatefulMockRuntime(options);
     await runtime.access.signInMock({ identityId: 'new-owner' });
-    const result = await runtime.campaigns.createCampaign({
+    const result = await createCampaign(runtime, {
       commandId: 'indexed-db-command',
       payload: {
         ...createCampaignDraft(),

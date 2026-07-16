@@ -2,26 +2,30 @@ export type NewOwnerScenarioManifest = {
   scenarioId: 'new-owner-campaign';
   schemaVersion: 1;
   seed: 1901;
+  initialState: { campaigns: [] };
   identities: Array<{
     identityId: 'new-owner';
     playerId: 'player-new-owner';
     displayName: string;
   }>;
   expectedCommands: Array<'createCampaign'>;
+  actorScripts: [];
+  virtualTime: { startsAt: '2026-07-16T10:00:00.000Z' };
+  faultRules: [];
+  expectedCheckpoints: Array<'campaign-created'>;
   createCampaign: 'confirmed' | 'rejected';
-  autoRunCommands: boolean;
 };
 
 export function newOwnerScenario(
   options: {
     createCampaign?: 'confirmed' | 'rejected';
-    autoRunCommands?: boolean;
   } = {},
 ): NewOwnerScenarioManifest {
   return {
     scenarioId: 'new-owner-campaign',
     schemaVersion: 1,
     seed: 1901,
+    initialState: { campaigns: [] },
     identities: [
       {
         identityId: 'new-owner',
@@ -30,7 +34,10 @@ export function newOwnerScenario(
       },
     ],
     expectedCommands: ['createCampaign'],
+    actorScripts: [],
+    virtualTime: { startsAt: '2026-07-16T10:00:00.000Z' },
+    faultRules: [],
+    expectedCheckpoints: ['campaign-created'],
     createCampaign: options.createCampaign ?? 'confirmed',
-    autoRunCommands: options.autoRunCommands ?? true,
   };
 }

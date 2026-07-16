@@ -1,0 +1,55 @@
+import type {
+  FrontendRuntime,
+  RuntimeTraceEntry,
+} from '../app/runtime/contracts';
+import {
+  createStatefulMockRuntime,
+  type RuntimeOptions,
+} from '../app/runtime/statefulMockRuntime';
+
+export type ScenarioHarness = {
+  runtime: FrontendRuntime;
+  control: {
+    getTrace(): RuntimeTraceEntry[];
+    runNext(): Promise<void>;
+    runUntilIdle(): Promise<void>;
+    assertSatisfied(): void;
+  };
+};
+
+export function createScenarioHarness(options: RuntimeOptions): ScenarioHarness {
+  const tasks: Array<() => Promise<void>> = [];
+  const trace: RuntimeTraceEntry[] = [];
+  const runtime = createStatefulMockRuntime(options, {
+    schedule: (task) => tasks.push(task),
+    record: (entry) => trace.push(entry),
+  });
+
+  return {
+    runtime,
+    control: {
+      getTrace: () => structuredClone(trace),
+      async runNext() {
+        await tasks.shift()?.();
+      },
+      async runUntilIdle() {
+        while (tasks.length > 0) await tasks.shift()?.();
+      },
+      assertSatisfied() {
+        for (const expected of options.manifest.expectedCommands) {
+          if (!trace.some((entry) => entry.operation === expected)) {
+            throw new Error(`Expected command was not used: ${expected}`);
+          }
+        }
+        if (
+          options.manifest.expectedCheckpoints.includes('campaign-created') &&
+          !trace.some(
+            (entry) => entry.operation === 'createCampaign' && entry.outcome === 'confirmed',
+          )
+        ) {
+          throw new Error('Expected checkpoint was not reached: campaign-created');
+        }
+      },
+    },
+  };
+}

@@ -11,11 +11,12 @@
     "prototype:history": "vite --host 127.0.0.1",
     "prototype:workspace": "vite --host 127.0.0.1",
     "typecheck": "tsc -b",
-    "test": "vitest run --project unit --project component",
+    "test": "vitest run --project unit --project component --coverage",
     "test:unit": "vitest run --project unit",
     "test:component": "vitest run --project component",
     "test:browser": "vitest run --project browser",
     "test:journey": "playwright test --project=chromium",
+    "test:journey:main": "playwright test --project=chromium --project=firefox --project=webkit",
     "check:bundle": "node scripts/check-bundle-budget.mjs",
     "test:all": "npm run typecheck && npm test && npm run test:browser && npm run build && npm run check:bundle && npm run test:journey",
     "build": "tsc -b && vite build"
