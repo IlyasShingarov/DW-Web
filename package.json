@@ -1,9 +1,10 @@
 {
-  "name": "dwengine-session-entry-prototype",
+  "name": "dwengine-session-panels-prototype",
   "private": true,
   "version": "0.0.0-prototype",
   "type": "module",
   "scripts": {
+    "prototype:panels": "vite --host 127.0.0.1",
     "prototype:entry": "vite --host 127.0.0.1",
     "prototype:history": "vite --host 127.0.0.1",
     "prototype:workspace": "vite --host 127.0.0.1",
