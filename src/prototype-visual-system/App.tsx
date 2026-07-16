@@ -5,9 +5,9 @@ type Variant = 'A' | 'B' | 'C';
 type Screen = 'session' | 'lobby' | 'campaign';
 
 const variantMeta: Record<Variant, { name: string; density: string; idea: string }> = {
-  A: { name: 'Лавандовый пергамент', density: 'комфортная', idea: 'Тёплая читаемость и спокойная игровая рамка' },
-  B: { name: 'Пиксельная консоль', density: 'плотная', idea: 'Инструментальная ясность и явные состояния' },
-  C: { name: 'Живая хроника', density: 'просторная', idea: 'Редакционный ритм и история как главный объект' },
+  A: { name: 'Пиксельная хроника', density: 'комфортная', idea: 'Референсная система из исходной спецификации' },
+  B: { name: 'Плотный workspace', density: 'плотная', idea: 'Та же система при высокой инструментальной плотности' },
+  C: { name: 'Длинная хроника', density: 'просторная', idea: 'Та же система с приоритетом длинного повествования' },
 };
 
 const screens: Array<{ id: Screen; label: string }> = [
