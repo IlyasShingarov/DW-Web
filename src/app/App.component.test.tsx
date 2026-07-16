@@ -9,7 +9,7 @@ import {
 } from './repositories/localRepositories';
 import { createCampaignDraft } from './model/campaignDraft';
 import { MemoryRuntimeStateStore } from './runtime/runtimeStateStore';
-import { newOwnerScenario } from './runtime/scenarios';
+import { firstConfirmedEventScenario, newOwnerScenario, SEEDED_IDS } from './runtime/scenarios';
 import { createStatefulMockRuntime } from './runtime/statefulMockRuntime';
 import type { FrontendRuntime } from './runtime/contracts';
 import { createScenarioHarness } from '../test/scenarioHarness';
@@ -192,5 +192,119 @@ describe('campaign creation UI seam', () => {
 
     await waitFor(() => expect(window.location.pathname).toBe(`/campaigns/${confirmed.campaignId}`));
     expect(await screen.findByRole('heading', { name: 'Каноническая хроника' })).toBeVisible();
+  });
+});
+
+describe('seeded session UI seam', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/'));
+
+  function createSessionHarness(options: Parameters<typeof firstConfirmedEventScenario>[0] = {}) {
+    return createScenarioHarness({
+      manifest: firstConfirmedEventScenario(options),
+      runId: crypto.randomUUID(),
+      store: new MemoryRuntimeStateStore(),
+    });
+  }
+
+  async function openSession(runtime: FrontendRuntime) {
+    const user = userEvent.setup();
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        entry={{
+          kind: 'seeded-session',
+          identityId: 'session-player',
+          sessionId: SEEDED_IDS.sessionId,
+        }}
+      />,
+    );
+    await user.click(await screen.findByRole('link', { name: 'Открыть игровую сессию' }));
+    await user.click(await screen.findByRole('button', { name: 'Войти как Алексей' }));
+    expect(await screen.findByRole('heading', { name: 'Печать под мостовой' })).toBeVisible();
+    return user;
+  }
+
+  it('opens the seeded session shell with history and intent field', async () => {
+    const harness = createSessionHarness();
+    await openSession(harness.runtime);
+
+    expect(screen.getByRole('banner')).toBeVisible();
+    expect(screen.getByRole('contentinfo')).toBeVisible();
+    expect(screen.getByLabelText('Игровая история')).toBeVisible();
+    expect(screen.getByText(/Каменная дверь поддаётся не сразу/)).toBeVisible();
+    expect(screen.getByLabelText(/Что намерена сделать Эйра/)).toBeVisible();
+    expect(window.location.pathname).toBe(`/sessions/${SEEDED_IDS.sessionId}`);
+  });
+
+  it('keeps draft, accepted and confirmed states distinct and only confirms into history', async () => {
+    const harness = createSessionHarness();
+    const user = await openSession(harness.runtime);
+    const intent = 'Я осторожно поворачиваю ключ, удерживая вторую руку на руне.';
+
+    expect(screen.getByText(/Черновик сохраняется локально/)).toBeVisible();
+    await user.type(screen.getByLabelText(/Что намерена сделать Эйра/), intent);
+    await user.click(screen.getByRole('button', { name: 'Выразить намерение' }));
+
+    await harness.control.runNext();
+    expect(await screen.findByText(/Команда принята/)).toBeVisible();
+    expect(screen.getByLabelText('Неподтверждённый текст рассказчика')).toBeVisible();
+    expect(screen.queryByText(/Камень тихо отвечает/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Игровая история').textContent).not.toContain(intent);
+
+    await harness.control.runNext();
+    expect(await screen.findByText(intent)).toBeVisible();
+    expect(screen.getByText(/Камень тихо отвечает/)).toBeVisible();
+    expect(screen.queryByLabelText('Неподтверждённый текст рассказчика')).not.toBeInTheDocument();
+    expect(screen.getByText(/Черновик сохраняется локально/)).toBeVisible();
+    harness.control.assertSatisfied();
+  });
+
+  it('deduplicates the same commandId and keeps confirmed history after reload', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const manifest = firstConfirmedEventScenario();
+    const runId = crypto.randomUUID();
+    const harness = createScenarioHarness({ manifest, runId, store });
+    const repositories = new MemoryFrontendRepositories();
+    await harness.runtime.access.signInMock({ identityId: 'session-player' });
+    const commandId = 'stable-intent';
+    const text = 'Я прислушиваюсь к шуму за дверью.';
+    const accepted = harness.runtime.session.submitIntent({
+      commandId,
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await harness.control.runNext();
+    await expect(accepted).resolves.toMatchObject({ kind: 'accepted' });
+    await harness.control.runNext();
+    const confirmed = await harness.runtime.session.lookupCommand(commandId);
+    expect(confirmed.kind).toBe('confirmed');
+    await expect(harness.runtime.session.submitIntent({
+      commandId,
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text,
+    })).resolves.toEqual(confirmed);
+
+    window.history.replaceState(null, '', `/sessions/${SEEDED_IDS.sessionId}`);
+    const restored = createStatefulMockRuntime({ manifest, runId, store });
+    render(
+      <App
+        runtime={restored}
+        repositories={repositories}
+        entry={{
+          kind: 'seeded-session',
+          identityId: 'session-player',
+          sessionId: SEEDED_IDS.sessionId,
+        }}
+      />,
+    );
+
+    expect(await screen.findByText(text)).toBeVisible();
+    expect(screen.getByText(/Камень тихо отвечает/)).toBeVisible();
+    const history = await restored.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(history.events.filter((event) => event.commandId === commandId)).toHaveLength(2);
   });
 });

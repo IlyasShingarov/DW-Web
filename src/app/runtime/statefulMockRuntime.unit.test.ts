@@ -5,9 +5,13 @@ import {
   IndexedDbRuntimeStateStore,
   MemoryRuntimeStateStore,
 } from './runtimeStateStore';
-import { newOwnerScenario } from './scenarios';
+import { firstConfirmedEventScenario, newOwnerScenario, SEEDED_IDS } from './scenarios';
 import { createStatefulMockRuntime } from './statefulMockRuntime';
-import type { CreateCampaignCommand, FrontendRuntime } from './contracts';
+import type {
+  CreateCampaignCommand,
+  FrontendRuntime,
+  SubmitSessionIntentCommand,
+} from './contracts';
 
 async function createCampaign(
   runtime: FrontendRuntime,
@@ -47,6 +51,13 @@ describe('FrontendRuntime adapter contract', () => {
     expect(createWith({ ...newOwnerScenario(), expectedCommands: [] } as never)).toThrow(
       'Scenario must declare the createCampaign command',
     );
+    expect(() =>
+      createStatefulMockRuntime({
+        manifest: { ...firstConfirmedEventScenario(), expectedCommands: [] } as never,
+        runId: 'missing-submit',
+        store: new MemoryRuntimeStateStore(),
+      }),
+    ).toThrow('Scenario must declare the submitIntent command');
     const identity = newOwnerScenario().identities[0];
     expect(createWith({
       ...newOwnerScenario(),
@@ -265,5 +276,253 @@ describe('FrontendRuntime adapter contract', () => {
       reloaded.campaignCenter.getCampaignCenter(result.campaignId),
     ).resolves.toMatchObject({ name: 'Серебряная дорога' });
     await store.deleteDatabase();
+  });
+
+  it('opens a seeded session and confirms the first intent without duplicating events', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const options = {
+      manifest: firstConfirmedEventScenario(),
+      runId: 'first-intent',
+      store,
+    };
+    const runtime = createStatefulMockRuntime(options);
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    await expect(runtime.navigation.getCanonicalRoute()).resolves.toBe(
+      `/sessions/${SEEDED_IDS.sessionId}`,
+    );
+
+    const before = await runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(before.events).toHaveLength(2);
+
+    const command: SubmitSessionIntentCommand = {
+      commandId: 'intent-stable',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Я осторожно поворачиваю ключ, удерживая вторую руку на руне.',
+    };
+    const accepted = await runtime.session.submitIntent(command);
+    expect(accepted.kind).toBe('accepted');
+    const confirmed = await runtime.session.lookupCommand(command.commandId);
+    expect(confirmed).toMatchObject({ kind: 'confirmed', commandId: command.commandId });
+    await expect(runtime.session.getNarrationProgress(SEEDED_IDS.sessionId)).resolves.toBeNull();
+
+    const after = await runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(after.events).toHaveLength(4);
+    expect(after.events.filter((event) => event.commandId === command.commandId)).toHaveLength(2);
+
+    const repeated = await runtime.session.submitIntent(command);
+    expect(repeated).toEqual(confirmed);
+    const afterRepeat = await runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(afterRepeat.events).toHaveLength(4);
+
+    const restored = createStatefulMockRuntime(options);
+    const restoredEvents = await restored.history.getEvents({
+      sessionId: SEEDED_IDS.sessionId,
+    });
+    expect(restoredEvents.events.filter((event) => event.commandId === command.commandId)).toHaveLength(2);
+  });
+
+  it('keeps streaming narration out of confirmed history until intent confirms', async () => {
+    const tasks: Array<() => Promise<void>> = [];
+    const runtime = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario(),
+      runId: 'streaming-separation',
+      store: new MemoryRuntimeStateStore(),
+    }, {
+      schedule: (task) => tasks.push(task),
+      record: () => undefined,
+    });
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    const command: SubmitSessionIntentCommand = {
+      commandId: 'intent-stream',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Я слушаю шум за дверью.',
+    };
+    const acceptedPromise = runtime.session.submitIntent(command);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(tasks).toHaveLength(1);
+    await tasks.shift()?.();
+    await expect(acceptedPromise).resolves.toMatchObject({ kind: 'accepted' });
+    await expect(runtime.session.getNarrationProgress(SEEDED_IDS.sessionId)).resolves.toMatchObject({
+      text: expect.stringContaining('Ключ входит'),
+    });
+    const pendingHistory = await runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(pendingHistory.events).toHaveLength(2);
+    expect(tasks).toHaveLength(1);
+    await tasks.shift()?.();
+    await expect(runtime.session.getNarrationProgress(SEEDED_IDS.sessionId)).resolves.toBeNull();
+    const confirmedHistory = await runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(confirmedHistory.events).toHaveLength(4);
+  });
+
+  it('rejects invalid, unauthorized and unavailable session intents', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const runtime = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario(),
+      runId: 'intent-rejects',
+      store,
+    });
+
+    await expect(runtime.session.getWorkspace(SEEDED_IDS.sessionId)).rejects.toThrow('Session not found');
+    await expect(runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId })).rejects.toThrow(
+      'Session not found',
+    );
+    await expect(runtime.session.submitIntent({
+      commandId: 'guest-intent',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Гость не может действовать.',
+    })).resolves.toMatchObject({
+      kind: 'rejected',
+      problem: { code: 'access.sign-in-required' },
+    });
+
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    await expect(runtime.session.submitIntent({
+      commandId: 'empty-intent',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: '   ',
+    })).resolves.toMatchObject({
+      kind: 'rejected',
+      problem: { code: 'session.intent.validation' },
+    });
+    await expect(runtime.session.submitIntent({
+      commandId: 'missing-session',
+      sessionId: 'missing',
+      mode: 'action',
+      text: 'Не туда.',
+    })).resolves.toMatchObject({
+      kind: 'rejected',
+      problem: { code: 'session.not-found' },
+    });
+    await expect(runtime.session.lookupCommand('never-sent')).resolves.toEqual({ kind: 'unknown' });
+    await expect(runtime.session.getNarrationProgress('other-session')).resolves.toBeNull();
+
+    const namespace = 'first-confirmed-event:v1:intent-rejects';
+    const state = await store.load(namespace);
+    if (!state) throw new Error('Expected seeded state');
+    state.sessions[SEEDED_IDS.sessionId] = {
+      ...state.sessions[SEEDED_IDS.sessionId],
+      capabilities: { canSubmitIntent: false },
+    };
+    await store.save(namespace, state);
+    await expect(runtime.session.submitIntent({
+      commandId: 'forbidden-intent',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Запрещённое действие.',
+    })).resolves.toMatchObject({
+      kind: 'rejected',
+      problem: { code: 'session.intent.forbidden' },
+    });
+  });
+
+  it('returns a typed rejection for unavailable intent confirmation', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario({ submitIntent: 'rejected' }),
+      runId: 'intent-unavailable',
+      store: new MemoryRuntimeStateStore(),
+    });
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    const accepted = await runtime.session.submitIntent({
+      commandId: 'rejected-intent',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Я пытаюсь повернуть ключ.',
+    });
+    expect(accepted.kind).toBe('accepted');
+    await expect(runtime.session.lookupCommand('rejected-intent')).resolves.toEqual({
+      kind: 'rejected',
+      commandId: 'rejected-intent',
+      problem: {
+        code: 'session.intent.unavailable',
+        category: 'dependency',
+        retry: 'manual',
+      },
+    });
+    await expect(runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId })).resolves.toMatchObject({
+      events: expect.objectContaining({ length: 2 }),
+    });
+  });
+
+  it('deduplicates an in-flight session intent before confirmation', async () => {
+    const tasks: Array<() => Promise<void>> = [];
+    const runtime = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario(),
+      runId: 'intent-inflight',
+      store: new MemoryRuntimeStateStore(),
+    }, {
+      schedule: (task) => tasks.push(task),
+      record: () => undefined,
+    });
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    const command: SubmitSessionIntentCommand = {
+      commandId: 'inflight-intent',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Одно намерение дважды.',
+    };
+    const first = runtime.session.submitIntent(command);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const repeated = runtime.session.submitIntent(command);
+    await tasks.shift()?.();
+    await expect(first).resolves.toEqual(await repeated);
+    await tasks.shift()?.();
+    await expect(runtime.session.lookupCommand(command.commandId)).resolves.toMatchObject({
+      kind: 'confirmed',
+    });
+  });
+
+  it('resumes durable accepted intent confirmation after runtime reload', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const options = {
+      manifest: firstConfirmedEventScenario(),
+      runId: 'intent-durable-resume',
+      store,
+    };
+    const tasks: Array<() => Promise<void>> = [];
+    const runtime = createStatefulMockRuntime(options, {
+      schedule: (task) => tasks.push(task),
+      record: () => undefined,
+    });
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    const acceptedPromise = runtime.session.submitIntent({
+      commandId: 'durable-intent',
+      sessionId: SEEDED_IDS.sessionId,
+      mode: 'action',
+      text: 'Продолжаем после перезагрузки runtime.',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tasks.shift()?.();
+    await expect(acceptedPromise).resolves.toMatchObject({ kind: 'accepted' });
+
+    const restored = createStatefulMockRuntime(options);
+    const confirmed = await restored.session.lookupCommand('durable-intent');
+    expect(confirmed).toMatchObject({ kind: 'confirmed', commandId: 'durable-intent' });
+    const events = await restored.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
+    expect(events.events.filter((event) => event.commandId === 'durable-intent')).toHaveLength(2);
+  });
+
+  it('normalizes legacy runtime snapshots and unknown current players', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const runId = 'legacy-state';
+    const namespace = `new-owner-campaign:v1:${runId}`;
+    await store.save(namespace, {
+      currentPlayerId: 'ghost-player',
+      players: {},
+      campaigns: {},
+      commandResults: {},
+      pendingCampaignCreations: {},
+      position: 0,
+    } as never);
+    const runtime = createStatefulMockRuntime({
+      manifest: newOwnerScenario(),
+      runId,
+      store,
+    });
+    await expect(runtime.access.getCurrentPlayer()).resolves.toBeNull();
+    await expect(runtime.campaigns.listCampaigns()).resolves.toEqual([]);
   });
 });

@@ -3,18 +3,33 @@ import type {
   CreateCampaignCommand,
   CreateCampaignResult,
   CurrentPlayer,
+  GameEvent,
+  NarrationProgress,
+  SubmitSessionIntentCommand,
+  SubmitSessionIntentResult,
 } from './contracts';
+import type { SeededSession } from './scenarios';
 import Dexie, { type EntityTable } from 'dexie';
+
+export type RuntimeSession = SeededSession;
 
 export type RuntimeState = {
   currentPlayerId: string | null;
   players: Record<string, CurrentPlayer>;
   campaigns: Record<string, CampaignCenter>;
+  sessions: Record<string, RuntimeSession>;
+  events: GameEvent[];
   commandResults: Record<string, CreateCampaignResult>;
+  sessionCommandResults: Record<string, SubmitSessionIntentResult>;
   pendingCampaignCreations: Record<string, {
     command: CreateCampaignCommand;
     playerId: string;
   }>;
+  pendingSessionIntents: Record<string, {
+    command: SubmitSessionIntentCommand;
+    playerId: string;
+  }>;
+  narrationProgress: NarrationProgress | null;
   position: number;
 };
 
@@ -57,7 +72,7 @@ export class IndexedDbRuntimeStateStore implements RuntimeStateStore {
 
   async load(namespace: string): Promise<RuntimeState | null> {
     const record = await this.database.runtimeStates.get(namespace);
-    return record ? record.state : null;
+    return record ? normalizeRuntimeState(record.state) : null;
   }
 
   async save(namespace: string, state: RuntimeState): Promise<void> {
@@ -69,17 +84,45 @@ export class IndexedDbRuntimeStateStore implements RuntimeStateStore {
   }
 }
 
-export function createEmptyRuntimeState(
-  initialCampaigns: CampaignCenter[] = [],
-): RuntimeState {
+function normalizeRuntimeState(state: RuntimeState): RuntimeState {
+  return {
+    ...state,
+    sessions: state.sessions ?? {},
+    events: state.events ?? [],
+    sessionCommandResults: state.sessionCommandResults ?? {},
+    pendingCampaignCreations: state.pendingCampaignCreations ?? {},
+    pendingSessionIntents: state.pendingSessionIntents ?? {},
+    narrationProgress: state.narrationProgress ?? null,
+  };
+}
+
+export function createEmptyRuntimeState(initial: {
+  campaigns?: CampaignCenter[];
+  sessions?: RuntimeSession[];
+  events?: GameEvent[];
+} = {}): RuntimeState {
+  const campaigns = initial.campaigns ?? [];
+  const sessions = initial.sessions ?? [];
+  const events = initial.events ?? [];
+  const maxPosition = events.reduce(
+    (max, event) => Math.max(max, Number(event.position) || 0),
+    0,
+  );
   return {
     currentPlayerId: null,
     players: {},
     campaigns: Object.fromEntries(
-      initialCampaigns.map((campaign) => [campaign.campaignId, campaign]),
+      campaigns.map((campaign) => [campaign.campaignId, campaign]),
     ),
+    sessions: Object.fromEntries(
+      sessions.map((session) => [session.sessionId, session]),
+    ),
+    events: clone(events),
     commandResults: {},
+    sessionCommandResults: {},
     pendingCampaignCreations: {},
-    position: 0,
+    pendingSessionIntents: {},
+    narrationProgress: null,
+    position: maxPosition,
   };
 }

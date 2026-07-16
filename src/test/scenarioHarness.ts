@@ -41,13 +41,22 @@ export function createScenarioHarness(options: RuntimeOptions): ScenarioHarness 
             throw new Error(`Expected command was not used: ${expected}`);
           }
         }
+        const checkpoints = options.manifest.expectedCheckpoints as string[];
         if (
-          options.manifest.expectedCheckpoints.includes('campaign-created') &&
+          checkpoints.includes('campaign-created') &&
           !trace.some(
             (entry) => entry.operation === 'createCampaign' && entry.outcome === 'confirmed',
           )
         ) {
           throw new Error('Expected checkpoint was not reached: campaign-created');
+        }
+        if (
+          checkpoints.includes('intent-confirmed') &&
+          !trace.some(
+            (entry) => entry.operation === 'submitIntent' && entry.outcome === 'confirmed',
+          )
+        ) {
+          throw new Error('Expected checkpoint was not reached: intent-confirmed');
         }
       },
     },
