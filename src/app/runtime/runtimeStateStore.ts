@@ -1,5 +1,6 @@
 import type {
   CampaignCenter,
+  CreateCampaignCommand,
   CreateCampaignResult,
   CurrentPlayer,
 } from './contracts';
@@ -10,6 +11,10 @@ export type RuntimeState = {
   players: Record<string, CurrentPlayer>;
   campaigns: Record<string, CampaignCenter>;
   commandResults: Record<string, CreateCampaignResult>;
+  pendingCampaignCreations: Record<string, {
+    command: CreateCampaignCommand;
+    playerId: string;
+  }>;
   position: number;
 };
 
@@ -64,12 +69,17 @@ export class IndexedDbRuntimeStateStore implements RuntimeStateStore {
   }
 }
 
-export function createEmptyRuntimeState(): RuntimeState {
+export function createEmptyRuntimeState(
+  initialCampaigns: CampaignCenter[] = [],
+): RuntimeState {
   return {
     currentPlayerId: null,
     players: {},
-    campaigns: {},
+    campaigns: Object.fromEntries(
+      initialCampaigns.map((campaign) => [campaign.campaignId, campaign]),
+    ),
     commandResults: {},
+    pendingCampaignCreations: {},
     position: 0,
   };
 }

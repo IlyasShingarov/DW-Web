@@ -24,6 +24,7 @@ export interface CampaignCreationDraftRepository {
 }
 
 export interface PendingCampaignCommandRepository {
+  load(playerId: string): Promise<PendingCampaignCommand | null>;
   save(record: PendingCampaignCommand): Promise<void>;
   remove(playerId: string): Promise<void>;
 }
@@ -56,6 +57,7 @@ export class MemoryFrontendRepositories implements FrontendRepositories {
   };
 
   readonly pendingCampaignCommands: PendingCampaignCommandRepository = {
+    load: async (playerId) => structuredClone(this.pending.get(pendingKey(playerId)) ?? null),
     save: async (record) => {
       this.pending.set(record.key, structuredClone(record));
     },
@@ -97,6 +99,8 @@ export class IndexedDbFrontendRepositories implements FrontendRepositories {
   };
 
   readonly pendingCampaignCommands: PendingCampaignCommandRepository = {
+    load: async (playerId) =>
+      (await this.database.pendingCampaignCommands.get(pendingKey(playerId))) ?? null,
     save: async (record) => {
       await this.database.pendingCampaignCommands.put(record);
     },

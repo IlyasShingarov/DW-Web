@@ -30,6 +30,30 @@ describe('FrontendRuntime adapter contract', () => {
     ).toThrow('Unsupported scenario schema: 2');
   });
 
+  it('rejects nondeterministic or incomplete scenario manifests', () => {
+    const createWith = (manifest: ReturnType<typeof newOwnerScenario>) => () =>
+      createStatefulMockRuntime({
+        manifest,
+        runId: 'invalid-manifest',
+        store: new MemoryRuntimeStateStore(),
+      });
+    expect(createWith({ ...newOwnerScenario(), seed: 1.5 } as never)).toThrow(
+      'Scenario seed and virtual time must be deterministic',
+    );
+    expect(createWith({
+      ...newOwnerScenario(),
+      virtualTime: { startsAt: 'not-a-date' },
+    } as never)).toThrow('Scenario seed and virtual time must be deterministic');
+    expect(createWith({ ...newOwnerScenario(), expectedCommands: [] } as never)).toThrow(
+      'Scenario must declare the createCampaign command',
+    );
+    const identity = newOwnerScenario().identities[0];
+    expect(createWith({
+      ...newOwnerScenario(),
+      identities: [identity, identity],
+    } as never)).toThrow('Scenario identity ids must be unique');
+  });
+
   it('enforces identity and authorization independently of the UI', async () => {
     const runtime = createStatefulMockRuntime({
       manifest: newOwnerScenario(),
@@ -53,6 +77,39 @@ describe('FrontendRuntime adapter contract', () => {
     });
     await expect(runtime.campaigns.lookupCommand('missing-command')).resolves.toEqual({
       kind: 'unknown',
+    });
+    await expect(runtime.campaigns.listCampaigns()).resolves.toEqual([]);
+  });
+
+  it('deduplicates an in-flight command before confirmation', async () => {
+    const tasks: Array<() => Promise<void>> = [];
+    const runtime = createStatefulMockRuntime({
+      manifest: newOwnerScenario(),
+      runId: 'in-flight-deduplication',
+      store: new MemoryRuntimeStateStore(),
+    }, {
+      schedule: (task) => tasks.push(task),
+      record: () => undefined,
+    });
+    await runtime.access.signInMock({ identityId: 'new-owner' });
+    const command = {
+      commandId: '---',
+      payload: {
+        ...createCampaignDraft(),
+        name: 'Единичная команда',
+        initialSituation: 'Два гонца приносят одно и то же письмо.',
+      },
+    };
+
+    const first = runtime.campaigns.createCampaign(command);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const repeated = runtime.campaigns.createCampaign(command);
+    await tasks.shift()?.();
+    await expect(first).resolves.toEqual(await repeated);
+    await tasks.shift()?.();
+    await expect(runtime.campaigns.lookupCommand(command.commandId)).resolves.toMatchObject({
+      kind: 'confirmed',
+      campaignId: 'campaign-1901-created',
     });
   });
 
@@ -80,6 +137,9 @@ describe('FrontendRuntime adapter contract', () => {
     await runtime.access.signOut();
     await expect(runtime.access.getCurrentPlayer()).resolves.toBeNull();
     await expect(runtime.navigation.getCanonicalRoute()).resolves.toBe('/');
+    await expect(runtime.campaignCenter.getCampaignCenter('missing')).rejects.toThrow(
+      'Campaign not found',
+    );
   });
 
   it('confirms campaign creation with the creator as owner and member', async () => {

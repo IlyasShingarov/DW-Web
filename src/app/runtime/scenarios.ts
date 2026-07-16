@@ -11,9 +11,11 @@ export type NewOwnerScenarioManifest = {
   expectedCommands: Array<'createCampaign'>;
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-16T10:00:00.000Z' };
-  faultRules: [];
+  faultRules: Array<{
+    operation: 'createCampaign';
+    outcome: 'rejected';
+  }>;
   expectedCheckpoints: Array<'campaign-created'>;
-  createCampaign: 'confirmed' | 'rejected';
 };
 
 export function newOwnerScenario(
@@ -36,8 +38,9 @@ export function newOwnerScenario(
     expectedCommands: ['createCampaign'],
     actorScripts: [],
     virtualTime: { startsAt: '2026-07-16T10:00:00.000Z' },
-    faultRules: [],
+    faultRules: options.createCampaign === 'rejected'
+      ? [{ operation: 'createCampaign', outcome: 'rejected' }]
+      : [],
     expectedCheckpoints: ['campaign-created'],
-    createCampaign: options.createCampaign ?? 'confirmed',
   };
 }

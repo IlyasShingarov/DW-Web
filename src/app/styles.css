@@ -41,8 +41,6 @@ body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--dw-colo
 button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 :focus-visible { outline: 2px solid var(--dw-color-accent); outline-offset: 3px; box-shadow: var(--dw-focus-ring); }
-main h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
-
 .app-shell { min-height: 100vh; }
 .site-header { height: 64px; padding: 0 48px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--dw-color-border); background: color-mix(in srgb, var(--dw-color-surface) 92%, transparent); }
 .brand { color: var(--dw-color-accent); font-family: Prata, Georgia, serif; font-size: 22px; font-weight: 700; text-decoration: none; }
@@ -61,7 +59,9 @@ h2 { font-size: 25px; }
 .lead { color: var(--dw-color-lead); font-size: 20px; line-height: 1.65; }
 .actions { display: flex; gap: 16px; align-items: center; margin-top: 32px; flex-wrap: wrap; }
 .button { min-height: 48px; padding: 0 22px; border: 1px solid var(--dw-color-accent); border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-weight: 750; text-decoration: none; cursor: pointer; }
-.button.primary { color: white; background: var(--dw-color-accent); }
+.button.primary { color: var(--dw-color-control); background: var(--dw-color-accent); }
+.button.primary:hover { background: color-mix(in srgb, var(--dw-color-accent) 88%, var(--dw-color-text)); }
+.button.primary:active { transform: translateY(1px); }
 .button.ghost { color: var(--dw-color-accent); background: transparent; }
 .button:disabled { cursor: wait; opacity: .58; }
 .secondary-note { color: var(--dw-color-muted); font-size: 14px; }
@@ -78,7 +78,9 @@ h2 { font-size: 25px; }
 .page-card h1, .creation-card h1, .campaign-center h1 { font-size: 42px; }
 .sign-in-card > p { color: var(--dw-color-muted); line-height: 1.6; }
 .identity-card { width: 100%; min-height: 88px; margin: 20px 0; padding: 16px; display: grid; grid-template-columns: 48px 1fr auto; gap: 16px; align-items: center; text-align: left; border: 1px solid var(--dw-color-border); border-radius: 12px; color: var(--dw-color-text); background: var(--dw-color-surface-accent); cursor: pointer; }
-.avatar { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 8px; color: white; background: var(--dw-color-accent); font-family: Georgia, serif; font-size: 22px; }
+.identity-card:hover { border-color: var(--dw-color-accent); }
+.identity-card:active { background: color-mix(in srgb, var(--dw-color-surface-accent) 86%, var(--dw-color-accent)); }
+.avatar { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 8px; color: var(--dw-color-control); background: var(--dw-color-accent); font-family: Georgia, serif; font-size: 22px; }
 .identity-card small { display: block; margin-top: 4px; color: var(--dw-color-muted); }
 .identity-action { color: var(--dw-color-accent); font-weight: 800; }
 .privacy-note { font-size: 13px; }
@@ -89,7 +91,7 @@ h2 { font-size: 25px; }
 .creation-sidebar li { min-height: 48px; padding: 8px 12px; display: flex; align-items: center; gap: 14px; border-radius: 8px; color: var(--dw-color-muted); }
 .creation-sidebar li > span { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--dw-color-border); border-radius: 50%; font: 700 11px ui-monospace, monospace; }
 .creation-sidebar li.active { color: var(--dw-color-accent); background: var(--dw-color-surface-accent); font-weight: 800; }
-.creation-sidebar li.done > span { color: white; border-color: var(--dw-color-success); background: var(--dw-color-success); }
+.creation-sidebar li.done > span { color: var(--dw-color-control); border-color: var(--dw-color-success); background: var(--dw-color-success); }
 .sidebar-note { max-width: 240px; color: var(--dw-color-muted); font-size: 14px; line-height: 1.6; }
 .creation-card { min-height: 600px; padding: 48px; border: 1px solid var(--dw-color-border); border-radius: 12px; background: var(--dw-color-surface); box-shadow: var(--dw-shadow-card); }
 .form-intro { margin-bottom: 32px; color: var(--dw-color-muted); line-height: 1.6; }

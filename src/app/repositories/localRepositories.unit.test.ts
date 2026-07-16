@@ -24,7 +24,12 @@ describe('campaign creation repositories', () => {
     );
 
     await expect(repositories.campaignCreationDrafts.load('player-1')).resolves.toEqual(draft);
+    await expect(repositories.pendingCampaignCommands.load('player-1')).resolves.toMatchObject({
+      commandId: 'command-1',
+      state: 'submitting',
+    });
     await repositories.pendingCampaignCommands.remove('player-1');
+    await expect(repositories.pendingCampaignCommands.load('player-1')).resolves.toBeNull();
     await expect(repositories.campaignCreationDrafts.load('player-1')).resolves.toEqual(draft);
     await repositories.deleteDatabase();
   });

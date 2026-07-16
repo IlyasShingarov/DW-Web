@@ -5,4 +5,3 @@ dist/
 playwright-report/
 test-results/
 coverage/
-src/**/__screenshots__/

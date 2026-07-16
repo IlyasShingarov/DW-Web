@@ -14,6 +14,9 @@ export default defineConfig({
         branches: 80,
         functions: 80,
         statements: 80,
+        'src/app/runtime/statefulMockRuntime.ts': {
+          branches: 95,
+        },
       },
     },
     projects: [

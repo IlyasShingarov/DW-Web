@@ -88,6 +88,7 @@ export type RuntimeTraceEntry = {
   operation: string;
   commandId?: string;
   outcome: 'requested' | 'accepted' | 'confirmed' | 'rejected';
+  occurredAt?: string;
 };
 
 export type FrontendRuntime = {

@@ -2,7 +2,12 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from './App';
-import { MemoryFrontendRepositories } from './repositories/localRepositories';
+import {
+  createCampaignDraftRecord,
+  createPendingCampaignCommand,
+  MemoryFrontendRepositories,
+} from './repositories/localRepositories';
+import { createCampaignDraft } from './model/campaignDraft';
 import { MemoryRuntimeStateStore } from './runtime/runtimeStateStore';
 import { newOwnerScenario } from './runtime/scenarios';
 import { createStatefulMockRuntime } from './runtime/statefulMockRuntime';
@@ -67,6 +72,9 @@ describe('campaign creation UI seam', () => {
     await user.click(screen.getByRole('link', { name: 'Создать кампанию' }));
     expect(window.location.pathname).toBe('/sign-in');
     expect(window.location.search).toContain('returnTo=');
+    expect(new URLSearchParams(window.location.search).get('returnTo')).toBe(
+      '/campaigns/new?step=basics',
+    );
 
     await user.click(await screen.findByRole('button', { name: 'Войти как Алексей' }));
     expect(window.location.pathname).toBe('/campaigns/new');
@@ -123,5 +131,66 @@ describe('campaign creation UI seam', () => {
     expect(await screen.findByLabelText('Название кампании')).toHaveValue(
       'Сохранённая хроника',
     );
+  });
+
+  it('recovers an accepted command after reload without offering a duplicate submit', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const manifest = newOwnerScenario();
+    const runId = crypto.randomUUID();
+    const harness = createScenarioHarness({ manifest, runId, store });
+    const repositories = new MemoryFrontendRepositories();
+    await harness.runtime.access.signInMock({ identityId: 'new-owner' });
+    const draft = {
+      ...createCampaignDraft(),
+      name: 'Восстановленная хроника',
+      initialSituation: 'Сигнальный огонь на перевале погас.',
+    };
+    const pendingResult = harness.runtime.campaigns.createCampaign({
+      commandId: 'pending-reload',
+      payload: draft,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await harness.control.runNext();
+    await expect(pendingResult).resolves.toMatchObject({ kind: 'accepted' });
+    await repositories.campaignCreationDrafts.save(
+      createCampaignDraftRecord('player-new-owner', 'pending-reload', draft),
+    );
+    await repositories.pendingCampaignCommands.save(
+      createPendingCampaignCommand('player-new-owner', 'pending-reload', 'accepted'),
+    );
+    window.history.replaceState(null, '', '/campaigns/new?step=situation');
+
+    const reloadedHarness = createScenarioHarness({ manifest, runId, store });
+    render(<App runtime={reloadedHarness.runtime} repositories={repositories} />);
+
+    expect(await screen.findByText(/Команда принята/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Назад' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Ожидаем подтверждение…' })).toBeDisabled();
+    await reloadedHarness.control.runUntilIdle();
+    expect(await screen.findByRole('heading', { name: 'Восстановленная хроника' })).toBeVisible();
+    expect(window.location.pathname).toMatch(/^\/campaigns\/campaign-/);
+  });
+
+  it('replaces a stale campaign URL with the runtime canonical route', async () => {
+    const runtime = createRuntime();
+    await runtime.access.signInMock({ identityId: 'new-owner' });
+    const commandId = 'canonical-route';
+    const accepted = await runtime.campaigns.createCampaign({
+      commandId,
+      payload: {
+        ...createCampaignDraft(),
+        name: 'Каноническая хроника',
+        initialSituation: 'Карта ведёт к затопленной башне.',
+      },
+    });
+    expect(accepted.kind).toBe('accepted');
+    const confirmed = await runtime.campaigns.lookupCommand(commandId);
+    if (confirmed.kind !== 'confirmed') throw new Error('Expected confirmation');
+    window.history.replaceState(null, '', '/campaigns/stale');
+
+    render(<App runtime={runtime} repositories={new MemoryFrontendRepositories()} />);
+
+    await waitFor(() => expect(window.location.pathname).toBe(`/campaigns/${confirmed.campaignId}`));
+    expect(await screen.findByRole('heading', { name: 'Каноническая хроника' })).toBeVisible();
   });
 });
