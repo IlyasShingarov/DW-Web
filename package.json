@@ -1,9 +1,10 @@
 {
-  "name": "dwengine-story-history-prototype",
+  "name": "dwengine-session-entry-prototype",
   "private": true,
   "version": "0.0.0-prototype",
   "type": "module",
   "scripts": {
+    "prototype:entry": "vite --host 127.0.0.1",
     "prototype:history": "vite --host 127.0.0.1",
     "prototype:workspace": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build"
