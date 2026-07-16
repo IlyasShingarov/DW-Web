@@ -1,0 +1,22 @@
+{
+  "name": "dwengine-visual-system-prototype",
+  "private": true,
+  "version": "0.0.0-prototype",
+  "type": "module",
+  "scripts": {
+    "prototype:visual-system": "vite --host 127.0.0.1",
+    "build": "tsc -b && vite build"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "react": "latest",
+    "react-aria-components": "latest",
+    "react-dom": "latest",
+    "vite": "latest"
+  },
+  "devDependencies": {
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "typescript": "latest"
+  }
+}
