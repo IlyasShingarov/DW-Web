@@ -6,6 +6,7 @@ How engineering skills should consume this repository's domain documentation whi
 
 - `CONTEXT.md` at the repository root.
 - Relevant ADRs under `docs/adr/`.
+- For visual, component, panel, or screen work, `docs/design/visual-system.md`.
 
 If an expected file does not exist, proceed silently. The domain-modeling workflow creates glossary entries and ADRs lazily when decisions are actually resolved.
 
