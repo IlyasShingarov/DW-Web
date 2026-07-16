@@ -88,13 +88,16 @@ function Shell({
   return (
     <div className="app-shell">
       <header className="site-header">
-        <AppLink to="/" navigate={navigate} className="brand" children="DWEngine" />
+        <AppLink to="/" navigate={navigate} className="brand">
+          <span className="brand-mark" aria-hidden="true" />
+          <span>DWEngine</span>
+        </AppLink>
         <div className="header-state">
           <span className="connection"><span aria-hidden="true" />Mock runtime · live</span>
           <span>{player ? player.displayName : 'Гость'}</span>
         </div>
       </header>
-      <main>{children}</main>
+      <main className="site-main">{children}</main>
     </div>
   );
 }
@@ -597,18 +600,49 @@ function CampaignCenterPage({ runtime, campaignId }: { runtime: FrontendRuntime;
   return (
     <section className="campaign-center">
       <div className="center-heading">
-        <div><p className="eyebrow">Центр подготовки</p><h1>{campaign.name}</h1><p className="lead">Первая глава начинается с подготовки группы.</p></div>
+        <div>
+          <p className="eyebrow">Центр подготовки</p>
+          <h1>{campaign.name}</h1>
+          <p className="lead">Первая глава начинается с подготовки группы.</p>
+        </div>
         <span className="confirmed-badge"><span aria-hidden="true">✓</span>Подтверждено</span>
+      </div>
+      <ul className="campaign-meta" aria-label="Сведения о кампании">
+        <li><span>Этап</span><strong>Подготовка</strong></li>
+        <li><span>Мест в группе</span><strong>{campaign.maxPlayers}</strong></li>
+        <li><span>Тон</span><strong>{campaign.tone}</strong></li>
+        <li><span>Владелец</span><strong>Вы · владелец и участник</strong></li>
+      </ul>
+      <div className="campaign-banner" aria-hidden="true">
+        <span className="banner-embers" />
+        <span className="banner-ridge" />
+        <span className="banner-tower" />
       </div>
       <div className="center-grid">
         <article className="center-primary">
-          <p className="card-kicker">Следующий шаг</p><h2>Соберите героев</h2>
-          <p>Создайте своего персонажа или пригласите игроков. Владелец кампании остаётся участником группы.</p>
-          <p className="next-slice-note">Создание персонажа и приглашения появятся в следующих production-срезах.</p>
+          <p className="card-kicker">Следующий шаг</p>
+          <h2>Соберите героев</h2>
+          <p>
+            Создайте своего персонажа или пригласите игроков. Владелец кампании
+            остаётся участником группы.
+          </p>
+          <ol className="prep-checklist">
+            <li className="done">Кампания подтверждена runtime</li>
+            <li>Создать персонажа</li>
+            <li>Пригласить игроков</li>
+          </ol>
+          <p className="next-slice-note">
+            Создание персонажа и приглашения появятся в следующих production-срезах.
+          </p>
         </article>
         <aside className="campaign-facts">
           <h2>О кампании</h2>
-          <dl><Review label="Этап" value="Подготовка" /><Review label="Мест в группе" value={String(campaign.maxPlayers)} /><Review label="Тон" value={campaign.tone} /><Review label="Начальная ситуация" value={campaign.initialSituation} /></dl>
+          <dl>
+            <Review label="Этап" value="Подготовка" />
+            <Review label="Мест в группе" value={String(campaign.maxPlayers)} />
+            <Review label="Тон" value={campaign.tone} />
+            <Review label="Начальная ситуация" value={campaign.initialSituation} />
+          </dl>
         </aside>
       </div>
     </section>

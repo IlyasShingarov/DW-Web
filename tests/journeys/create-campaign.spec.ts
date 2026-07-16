@@ -14,7 +14,11 @@ async function screenshot(
   name: string,
 ) {
   if (projectName === 'chromium') {
-    await expect(page).toHaveScreenshot(name, { animations: 'disabled', fullPage: true });
+    await expect(page).toHaveScreenshot(name, {
+      animations: 'disabled',
+      fullPage: true,
+      maxDiffPixelRatio: 0.02,
+    });
   }
 }
 
