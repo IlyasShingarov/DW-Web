@@ -41,13 +41,22 @@ export function createScenarioHarness(options: RuntimeOptions): ScenarioHarness 
             throw new Error(`Expected command was not used: ${expected}`);
           }
         }
+        const checkpoints = options.manifest.expectedCheckpoints as string[];
         if (
-          options.manifest.expectedCheckpoints.includes('campaign-created') &&
+          checkpoints.includes('campaign-created') &&
           !trace.some(
             (entry) => entry.operation === 'createCampaign' && entry.outcome === 'confirmed',
           )
         ) {
           throw new Error('Expected checkpoint was not reached: campaign-created');
+        }
+        if (
+          checkpoints.includes('player-joined') &&
+          !trace.some(
+            (entry) => entry.operation === 'joinCampaign' && entry.outcome === 'confirmed',
+          )
+        ) {
+          throw new Error('Expected checkpoint was not reached: player-joined');
         }
       },
     },

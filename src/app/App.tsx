@@ -20,6 +20,7 @@ import type {
   CampaignCenter,
   CurrentPlayer,
   FrontendRuntime,
+  InvitationPreview,
 } from './runtime/contracts';
 import {
   createCampaignDraftRecord,
@@ -27,8 +28,18 @@ import {
   type FrontendRepositories,
 } from './repositories/localRepositories';
 
+export type MockIdentityOption = {
+  identityId: string;
+  displayName: string;
+  subtitle: string;
+};
+
 type BrowserLocation = { pathname: string; search: string };
 type Navigate = (to: string, options?: { replace?: boolean }) => void;
+
+const DEFAULT_IDENTITIES: MockIdentityOption[] = [
+  { identityId: 'new-owner', displayName: 'Алексей', subtitle: 'Новый игрок' },
+];
 
 function readLocation(): BrowserLocation {
   return { pathname: window.location.pathname, search: window.location.search };
@@ -105,12 +116,16 @@ function Shell({
 export function App({
   runtime,
   repositories,
+  identities = DEFAULT_IDENTITIES,
 }: {
   runtime: FrontendRuntime;
   repositories: FrontendRepositories;
+  identities?: MockIdentityOption[];
 }) {
   const [location, navigate] = useBrowserNavigation();
   const [player, setPlayer] = useState<CurrentPlayer | null | undefined>();
+  const joinMatch = location.pathname.match(/^\/join\/([^/]+)$/);
+  const characterMatch = location.pathname.match(/^\/campaigns\/([^/]+)\/character$/);
 
   useEffect(() => {
     let active = true;
@@ -123,26 +138,40 @@ export function App({
   }, [runtime]);
 
   useEffect(() => {
-    if (player === null && location.pathname === '/campaigns/new') {
+    if (player !== null) return;
+    if (location.pathname === '/campaigns/new') {
       const returnTo = `${location.pathname}${location.search || '?step=basics'}`;
       navigate(`/sign-in?returnTo=${encodeURIComponent(returnTo)}`, { replace: true });
+      return;
     }
-  }, [location.pathname, location.search, navigate, player]);
+    if (characterMatch) {
+      navigate(
+        `/sign-in?returnTo=${encodeURIComponent(location.pathname)}`,
+        { replace: true },
+      );
+    }
+  }, [characterMatch, location.pathname, location.search, navigate, player]);
 
   useEffect(() => {
     if (
       !player ||
       location.pathname === '/campaigns/new' ||
-      !/^\/campaigns\/[^/]+$/.test(location.pathname)
+      location.pathname === '/sign-in' ||
+      joinMatch
+    ) return;
+    if (
+      !/^\/campaigns\/[^/]+$/.test(location.pathname) &&
+      !characterMatch
     ) return;
     let active = true;
     void runtime.navigation.getCanonicalRoute().then((canonicalRoute) => {
-      if (active && canonicalRoute !== location.pathname) {
+      if (!active) return;
+      if (canonicalRoute !== location.pathname) {
         navigate(canonicalRoute, { replace: true });
       }
     });
     return () => { active = false; };
-  }, [location.pathname, navigate, player, runtime]);
+  }, [characterMatch, joinMatch, location.pathname, navigate, player, runtime]);
 
   useLayoutEffect(() => {
     const heading = document.querySelector<HTMLElement>('main h1');
@@ -163,7 +192,17 @@ export function App({
         runtime={runtime}
         search={location.search}
         navigate={navigate}
+        identities={identities}
         onSignedIn={setPlayer}
+      />
+    );
+  } else if (joinMatch) {
+    content = (
+      <JoinInvitationPage
+        runtime={runtime}
+        inviteRef={decodeURIComponent(joinMatch[1])}
+        player={player}
+        navigate={navigate}
       />
     );
   } else if (location.pathname === '/campaigns/new' && player) {
@@ -176,11 +215,21 @@ export function App({
         navigate={navigate}
       />
     );
+  } else if (characterMatch && player) {
+    content = (
+      <CharacterEntryPage
+        runtime={runtime}
+        campaignId={characterMatch[1]}
+        player={player}
+        navigate={navigate}
+      />
+    );
   } else if (/^\/campaigns\/[^/]+$/.test(location.pathname) && player) {
     content = (
       <CampaignCenterPage
         runtime={runtime}
         campaignId={location.pathname.slice('/campaigns/'.length)}
+        player={player}
       />
     );
   } else {
@@ -197,6 +246,15 @@ export function App({
 }
 
 function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Navigate }) {
+  const [inviteCode, setInviteCode] = useState('');
+
+  function openInvite(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = inviteCode.trim();
+    if (!trimmed) return;
+    navigate(`/join/${encodeURIComponent(trimmed)}`);
+  }
+
   return (
     <>
       <section className="hero">
@@ -224,6 +282,28 @@ function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Na
           <span className="moon" /><span className="tower" /><span className="path" />
         </div>
       </section>
+      <section className="join-strip" aria-label="Присоединение по приглашению">
+        <div>
+          <p className="eyebrow">Уже есть приглашение</p>
+          <h2>Присоединиться по коду</h2>
+          <p>Ссылка или короткий код сохранятся через mock-вход и вернутся к найденной кампании.</p>
+        </div>
+        <form className="join-code-form" onSubmit={openInvite}>
+          <label htmlFor="invite-code">Код приглашения</label>
+          <div className="join-code-row">
+            <input
+              id="invite-code"
+              value={inviteCode}
+              onChange={(event) => setInviteCode(event.target.value)}
+              placeholder="Q7K-4M2"
+              autoComplete="off"
+            />
+            <button className="button primary" type="submit" disabled={!inviteCode.trim()}>
+              Открыть приглашение
+            </button>
+          </div>
+        </form>
+      </section>
       <section className="feature-strip" aria-label="Возможности">
         <article><strong>Подтверждённая хроника</strong><span>Факты мира отдельно от черновиков</span></article>
         <article><strong>Одна кампания — одна команда</strong><span>Владелец остаётся полноценным игроком</span></article>
@@ -235,30 +315,40 @@ function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Na
 
 function safeReturnTo(search: string): string {
   const returnTo = new URLSearchParams(search).get('returnTo');
-  return returnTo && /^\/campaigns\/new(?:\?step=(basics|atmosphere|situation))?$/.test(returnTo)
-    ? returnTo
-    : '/';
+  if (!returnTo) return '/';
+  if (/^\/campaigns\/new(?:\?step=(basics|atmosphere|situation))?$/.test(returnTo)) {
+    return returnTo;
+  }
+  if (/^\/join\/[^/]+$/.test(returnTo)) return returnTo;
+  if (/^\/campaigns\/[^/]+\/character$/.test(returnTo)) return returnTo;
+  return '/';
 }
 
 function SignIn({
   runtime,
   search,
   navigate,
+  identities,
   onSignedIn,
 }: {
   runtime: FrontendRuntime;
   search: string;
   navigate: Navigate;
+  identities: MockIdentityOption[];
   onSignedIn: (player: CurrentPlayer) => void;
 }) {
-  const [pending, setPending] = useState(false);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const returnTo = safeReturnTo(search);
+  const prefersInvitee = returnTo.startsWith('/join/');
+  const orderedIdentities = prefersInvitee
+    ? [...identities].sort((left, right) => Number(right.identityId === 'invitee') - Number(left.identityId === 'invitee'))
+    : identities;
 
-  async function signIn() {
-    setPending(true);
-    const player = await runtime.access.signInMock({ identityId: 'new-owner' });
+  async function signIn(identityId: string) {
+    setPendingId(identityId);
+    const player = await runtime.access.signInMock({ identityId });
     onSignedIn(player);
     const canonicalRoute = await runtime.navigation.getCanonicalRoute();
-    const returnTo = safeReturnTo(search);
     navigate(returnTo === '/' ? canonicalRoute : returnTo, { replace: true });
   }
 
@@ -266,12 +356,27 @@ function SignIn({
     <section className="page-card narrow sign-in-card">
       <p className="eyebrow">Демо-доступ</p>
       <h1>Mock-вход</h1>
-      <p>Выберите тестовую личность. Реальная авторизация появится за тем же портом доступа.</p>
-      <button className="identity-card" type="button" aria-label="Войти как Алексей" onClick={() => void signIn()} disabled={pending}>
-        <span className="avatar" aria-hidden="true">А</span>
-        <span><strong>Алексей</strong><small>Новый игрок</small></span>
-        <span className="identity-action">{pending ? 'Входим…' : 'Войти как Алексей'}</span>
-      </button>
+      <p>
+        {returnTo.startsWith('/join/')
+          ? 'После входа вернём вас к приглашению и проверим его ещё раз.'
+          : 'Выберите тестовую личность. Реальная авторизация появится за тем же портом доступа.'}
+      </p>
+      {orderedIdentities.map((identity) => (
+        <button
+          key={identity.identityId}
+          className="identity-card"
+          type="button"
+          aria-label={`Войти как ${identity.displayName}`}
+          onClick={() => void signIn(identity.identityId)}
+          disabled={pendingId !== null}
+        >
+          <span className="avatar" aria-hidden="true">{identity.displayName.slice(0, 1)}</span>
+          <span><strong>{identity.displayName}</strong><small>{identity.subtitle}</small></span>
+          <span className="identity-action">
+            {pendingId === identity.identityId ? 'Входим…' : `Войти как ${identity.displayName}`}
+          </span>
+        </button>
+      ))}
       <p className="privacy-note">Mock-вход хранится только в локальном сценарии этого браузера.</p>
     </section>
   );
@@ -575,7 +680,274 @@ function focusFirstInvalid() {
   });
 }
 
-function CampaignCenterPage({ runtime, campaignId }: { runtime: FrontendRuntime; campaignId: string }) {
+function JoinInvitationPage({
+  runtime,
+  inviteRef,
+  player,
+  navigate,
+}: {
+  runtime: FrontendRuntime;
+  inviteRef: string;
+  player: CurrentPlayer | null;
+  navigate: Navigate;
+}) {
+  const [preview, setPreview] = useState<InvitationPreview | undefined>();
+  const [commandState, setCommandState] = useState<'idle' | 'submitting' | 'accepted' | 'rejected'>('idle');
+  const [rejectedMessage, setRejectedMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setPreview(undefined);
+    void runtime.campaigns.previewInvitation(inviteRef).then((value) => {
+      if (active) setPreview(value);
+    });
+    return () => { active = false; };
+  }, [inviteRef, player, runtime]);
+
+  useLayoutEffect(() => {
+    if (!preview) return;
+    const heading = document.querySelector<HTMLElement>('main h1');
+    heading?.setAttribute('tabindex', '-1');
+    heading?.focus();
+  }, [preview, player, commandState]);
+
+  async function confirmJoin() {
+    if (!player || !preview || preview.status !== 'available') return;
+    setCommandState('submitting');
+    setRejectedMessage(null);
+    const commandId = crypto.randomUUID();
+    const accepted = await runtime.campaigns.joinCampaign({ commandId, inviteRef });
+    if (accepted.kind === 'rejected') {
+      setCommandState('rejected');
+      setRejectedMessage(invitationProblemMessage(accepted.problem.code));
+      const refreshed = await runtime.campaigns.previewInvitation(inviteRef);
+      setPreview(refreshed);
+      return;
+    }
+    setCommandState('accepted');
+    const confirmed = await runtime.campaigns.lookupJoinCommand(commandId);
+    if (confirmed.kind === 'confirmed') {
+      navigate(`/campaigns/${confirmed.campaignId}/character`, { replace: true });
+      return;
+    }
+    if (confirmed.kind === 'rejected') {
+      setCommandState('rejected');
+      setRejectedMessage(invitationProblemMessage(confirmed.problem.code));
+      const refreshed = await runtime.campaigns.previewInvitation(inviteRef);
+      setPreview(refreshed);
+      return;
+    }
+    setCommandState('rejected');
+    setRejectedMessage('Не удалось подтвердить присоединение. Попробуйте ещё раз.');
+  }
+
+  if (!preview) {
+    return <div className="boot-state" role="status">Проверяем приглашение…</div>;
+  }
+
+  const blocked = preview.status !== 'available' && preview.status !== 'already-member';
+  const title = 'campaignName' in preview ? preview.campaignName : 'Приглашение недоступно';
+
+  return (
+    <section className="page-card narrow join-card">
+      <p className="eyebrow">Приглашение · {preview.inviteRef}</p>
+      <h1>{title}</h1>
+      <InvitationStatus preview={preview} player={player} />
+      {rejectedMessage && <div className="notice danger" role="alert"><strong>{rejectedMessage}</strong></div>}
+      {commandState === 'accepted' && (
+        <div className="notice accent" role="status"><strong>Команда принята</strong><span>Подтверждаем участие…</span></div>
+      )}
+      {!player && preview.status === 'available' && (
+        <button
+          className="button primary"
+          type="button"
+          onClick={() => navigate(`/sign-in?returnTo=${encodeURIComponent(`/join/${preview.inviteRef}`)}`)}
+        >
+          Продолжить со входом
+        </button>
+      )}
+      {player && preview.status === 'available' && (
+        <button
+          className="button primary"
+          type="button"
+          disabled={commandState === 'submitting' || commandState === 'accepted'}
+          onClick={() => void confirmJoin()}
+        >
+          {commandState === 'submitting' || commandState === 'accepted' ? 'Присоединяем…' : 'Подтвердить присоединение'}
+        </button>
+      )}
+      {player && preview.status === 'already-member' && (
+        <button
+          className="button primary"
+          type="button"
+          onClick={() => void runtime.navigation.getCanonicalRoute().then((route) => navigate(route, { replace: true }))}
+        >
+          Перейти к кампании
+        </button>
+      )}
+      {blocked && (
+        <AppLink to="/" navigate={navigate} className="button secondary">Вернуться на главную</AppLink>
+      )}
+    </section>
+  );
+}
+
+function InvitationStatus({
+  preview,
+  player,
+}: {
+  preview: InvitationPreview;
+  player: CurrentPlayer | null;
+}) {
+  if (preview.status === 'invalid') {
+    return (
+      <div className="notice danger" role="status">
+        <strong>Код не найден</strong>
+        <span>Проверьте шесть символов или попросите новую ссылку. Введённое значение осталось в адресе.</span>
+      </div>
+    );
+  }
+  if (preview.status === 'revoked') {
+    return (
+      <div className="notice danger" role="status">
+        <strong>Приглашение отозвано</strong>
+        <span>Владелец кампании закрыл этот код. Попросите новое приглашение.</span>
+      </div>
+    );
+  }
+  if (preview.status === 'unavailable') {
+    return (
+      <div className="notice warning" role="status">
+        <strong>Приглашение сейчас недоступно</strong>
+        <span>Кампания временно не принимает участников. Попробуйте позже.</span>
+      </div>
+    );
+  }
+  if (preview.status === 'full') {
+    return (
+      <>
+        <div className="invite-summary" aria-label="Превью кампании">
+          <div><span>Кампания</span><strong>{preview.campaignName}</strong></div>
+          <div><span>Владелец кампании</span><strong>{preview.ownerDisplayName}</strong></div>
+          <div><span>Правила</span><strong>Dungeon World · {preview.rulesVersion === 'dw-classic' ? 'классика' : preview.rulesVersion}</strong></div>
+          <div><span>Свободно</span><strong>0 из {preview.maxPlayers} мест</strong></div>
+        </div>
+        <div className="notice warning" role="status">
+          <strong>В кампании нет свободных мест</strong>
+          <span>Владелец может увеличить лимит или прислать приглашение позже. Вход не создаст участие.</span>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <p className="lead">Приключение о долгах, старых печатях и людях, которым всё ещё можно доверять.</p>
+      <div className="invite-summary" aria-label="Превью кампании">
+        <div><span>Владелец кампании</span><strong>{preview.ownerDisplayName}</strong></div>
+        <div><span>Правила</span><strong>Dungeon World · {preview.rulesVersion === 'dw-classic' ? 'классика' : preview.rulesVersion}</strong></div>
+        <div><span>Свободно</span><strong>{preview.openSeats} из {preview.maxPlayers} мест</strong></div>
+      </div>
+      {preview.status === 'already-member' && (
+        <div className="notice accent" role="status">
+          <strong>Вы уже участвуете</strong>
+          <span>Откроем канонический этап вашей кампании.</span>
+        </div>
+      )}
+      {player && preview.status === 'available' && (
+        <div className="notice accent" role="status">
+          <strong>Вы вошли как {player.displayName}</strong>
+          <span>Приглашение проверено повторно. Присоединение создаст ваше участие, но ещё не персонажа.</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+function invitationProblemMessage(code: string): string {
+  switch (code) {
+    case 'invitation.invalid':
+      return 'Код приглашения не найден.';
+    case 'invitation.revoked':
+      return 'Это приглашение отозвано.';
+    case 'invitation.full':
+      return 'В кампании больше нет свободных мест.';
+    case 'invitation.unavailable':
+      return 'Приглашение сейчас недоступно.';
+    case 'invitation.already-member':
+      return 'Вы уже участвуете в этой кампании.';
+    case 'invitation.join.unavailable':
+      return 'Присоединиться сейчас не удалось.';
+    default:
+      return 'Не удалось присоединиться по приглашению.';
+  }
+}
+
+function CharacterEntryPage({
+  runtime,
+  campaignId,
+  player,
+  navigate,
+}: {
+  runtime: FrontendRuntime;
+  campaignId: string;
+  player: CurrentPlayer;
+  navigate: Navigate;
+}) {
+  const [campaign, setCampaign] = useState<CampaignCenter | null>();
+
+  useEffect(() => {
+    let active = true;
+    void runtime.campaignCenter.getCampaignCenter(campaignId).then(
+      (value) => active && setCampaign(value),
+      () => active && setCampaign(null),
+    );
+    return () => { active = false; };
+  }, [campaignId, runtime]);
+
+  if (campaign === undefined) return <div className="boot-state" role="status">Открываем точку зрения участника…</div>;
+  if (campaign === null) {
+    return (
+      <section className="page-card narrow">
+        <h1>Нет доступа</h1>
+        <p>Эта кампания недоступна для вашей mock-личности.</p>
+        <AppLink to="/" navigate={navigate}>На главную</AppLink>
+      </section>
+    );
+  }
+
+  return (
+    <section className="page-card narrow character-entry">
+      <p className="eyebrow">Точка зрения участника</p>
+      <h1>Создание персонажа</h1>
+      <p className="lead">
+        Вы присоединились к кампании «{campaign.name}» как {player.displayName}.
+        Следующий этап — создать одного персонажа.
+      </p>
+      <div className="invite-summary" aria-label="Участие">
+        <div><span>Кампания</span><strong>{campaign.name}</strong></div>
+        <div><span>Владелец</span><strong>{campaign.ownerDisplayName}</strong></div>
+        <div><span>Участников</span><strong>{campaign.memberIds.length} из {campaign.maxPlayers}</strong></div>
+      </div>
+      <p className="next-slice-note">
+        Полное создание персонажа появится в следующем production-срезе.
+      </p>
+      <AppLink to={`/campaigns/${campaignId}`} navigate={navigate} className="button secondary">
+        Открыть центр кампании
+      </AppLink>
+    </section>
+  );
+}
+
+function CampaignCenterPage({
+  runtime,
+  campaignId,
+  player,
+}: {
+  runtime: FrontendRuntime;
+  campaignId: string;
+  player: CurrentPlayer;
+}) {
   const [campaign, setCampaign] = useState<CampaignCenter | null>();
 
   useEffect(() => {
@@ -597,6 +969,9 @@ function CampaignCenterPage({ runtime, campaignId }: { runtime: FrontendRuntime;
   if (campaign === undefined) return <div className="boot-state" role="status">Загружаем подтверждённый центр…</div>;
   if (campaign === null) return <section className="page-card narrow"><h1>Кампания не найдена</h1></section>;
 
+  const isOwner = campaign.ownerId === player.playerId;
+  const invitation = campaign.invitations[0];
+
   return (
     <section className="campaign-center">
       <div className="center-heading">
@@ -611,7 +986,10 @@ function CampaignCenterPage({ runtime, campaignId }: { runtime: FrontendRuntime;
         <li><span>Этап</span><strong>Подготовка</strong></li>
         <li><span>Мест в группе</span><strong>{campaign.maxPlayers}</strong></li>
         <li><span>Тон</span><strong>{campaign.tone}</strong></li>
-        <li><span>Владелец</span><strong>Вы · владелец и участник</strong></li>
+        <li>
+          <span>Владелец</span>
+          <strong>{isOwner ? 'Вы · владелец и участник' : campaign.ownerDisplayName}</strong>
+        </li>
       </ul>
       <div className="campaign-banner" aria-hidden="true">
         <span className="banner-embers" />
@@ -629,10 +1007,17 @@ function CampaignCenterPage({ runtime, campaignId }: { runtime: FrontendRuntime;
           <ol className="prep-checklist">
             <li className="done">Кампания подтверждена runtime</li>
             <li>Создать персонажа</li>
-            <li>Пригласить игроков</li>
+            <li className={invitation ? 'done' : undefined}>Пригласить игроков</li>
           </ol>
+          {invitation && (
+            <div className="invite-share" aria-label="Действующее приглашение">
+              <p className="card-kicker">Приглашение</p>
+              <p>Код <strong>{invitation.shortCode}</strong></p>
+              <p>Ссылка <code>{invitation.linkPath}</code></p>
+            </div>
+          )}
           <p className="next-slice-note">
-            Создание персонажа и приглашения появятся в следующих production-срезах.
+            Создание персонажа появится в следующем production-срезе.
           </p>
         </article>
         <aside className="campaign-facts">

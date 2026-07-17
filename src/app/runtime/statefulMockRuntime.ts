@@ -3,17 +3,22 @@ import type {
   CreateCampaignCommand,
   CreateCampaignResult,
   FrontendRuntime,
+  InvitationPreview,
+  JoinCampaignCommand,
+  JoinCampaignResult,
   RuntimeTraceEntry,
 } from './contracts';
 import {
   createEmptyRuntimeState,
+  normalizeInviteRef,
+  shortCodeFor,
   type RuntimeState,
   type RuntimeStateStore,
 } from './runtimeStateStore';
-import type { NewOwnerScenarioManifest } from './scenarios';
+import type { InvitationSeed, ScenarioManifest } from './scenarios';
 
 export type RuntimeOptions = {
-  manifest: NewOwnerScenarioManifest;
+  manifest: ScenarioManifest;
   runId: string;
   store: RuntimeStateStore;
 };
@@ -28,19 +33,83 @@ function campaignIdFor(seed: number, commandId: string): string {
   return `campaign-${seed}-${stablePart.replace(/^-|-$/g, '') || 'created'}`;
 }
 
-function validateManifest(manifest: NewOwnerScenarioManifest): void {
+function validateManifest(manifest: ScenarioManifest): void {
   if (manifest.schemaVersion !== 1) {
     throw new Error(`Unsupported scenario schema: ${manifest.schemaVersion}`);
   }
   if (!Number.isInteger(manifest.seed) || Number.isNaN(Date.parse(manifest.virtualTime.startsAt))) {
     throw new Error('Scenario seed and virtual time must be deterministic');
   }
-  if (!manifest.expectedCommands.includes('createCampaign')) {
-    throw new Error('Scenario must declare the createCampaign command');
+  if (manifest.scenarioId === 'new-owner-campaign') {
+    if (!manifest.expectedCommands.includes('createCampaign')) {
+      throw new Error('Scenario must declare the createCampaign command');
+    }
+  } else if (!manifest.expectedCommands.includes('joinCampaign')) {
+    throw new Error('Scenario must declare the joinCampaign command');
   }
   if (new Set(manifest.identities.map(({ identityId }) => identityId)).size !== manifest.identities.length) {
     throw new Error('Scenario identity ids must be unique');
   }
+}
+
+function findInvitation(state: RuntimeState, inviteRef: string): InvitationSeed | undefined {
+  return state.invitations[normalizeInviteRef(inviteRef)];
+}
+
+function buildPreview(
+  state: RuntimeState,
+  inviteRef: string,
+  playerId: string | null,
+): InvitationPreview {
+  const normalized = normalizeInviteRef(inviteRef);
+  const invitation = findInvitation(state, normalized);
+  if (!invitation) {
+    return { status: 'invalid', inviteRef: normalized };
+  }
+  if (invitation.status === 'revoked') {
+    return { status: 'revoked', inviteRef: normalized };
+  }
+  if (invitation.status === 'unavailable') {
+    return { status: 'unavailable', inviteRef: normalized };
+  }
+
+  const campaign = state.campaigns[invitation.campaignId];
+  if (!campaign) {
+    return { status: 'unavailable', inviteRef: normalized };
+  }
+
+  const memberCount = campaign.memberIds.length;
+  const openSeats = Math.max(0, campaign.maxPlayers - memberCount);
+  const base = {
+    inviteRef: normalized,
+    campaignId: campaign.campaignId,
+    campaignName: campaign.name,
+    ownerDisplayName: campaign.ownerDisplayName,
+    rulesVersion: campaign.rulesVersion,
+    memberCount,
+    maxPlayers: campaign.maxPlayers,
+  };
+
+  if (playerId && campaign.memberIds.includes(playerId)) {
+    return { status: 'already-member', ...base, openSeats };
+  }
+  if (openSeats === 0) {
+    return { status: 'full', ...base, openSeats: 0 };
+  }
+  return { status: 'available', ...base, openSeats };
+}
+
+function projectCampaignCenter(
+  campaign: RuntimeState['campaigns'][string],
+  playerId: string,
+) {
+  return {
+    ...campaign,
+    capabilities: {
+      canCreateCharacter: true,
+      canManageInvitations: campaign.ownerId === playerId,
+    },
+  };
 }
 
 export function createStatefulMockRuntime({
@@ -51,8 +120,10 @@ export function createStatefulMockRuntime({
   validateManifest(manifest);
 
   const namespace = `${manifest.scenarioId}:v${manifest.schemaVersion}:${runId}`;
-  const pendingCommands = new Map<string, Promise<CreateCampaignResult>>();
-  const pendingConfirmations = new Map<string, Promise<CreateCampaignResult>>();
+  const pendingCampaignCommands = new Map<string, Promise<CreateCampaignResult>>();
+  const pendingCampaignConfirmations = new Map<string, Promise<CreateCampaignResult>>();
+  const pendingJoinCommands = new Map<string, Promise<JoinCampaignResult>>();
+  const pendingJoinConfirmations = new Map<string, Promise<JoinCampaignResult>>();
   const runtimeExecution: RuntimeExecution = execution ?? {
     schedule: (task) => queueMicrotask(() => void task()),
     record: () => undefined,
@@ -64,9 +135,22 @@ export function createStatefulMockRuntime({
 
   async function readState(): Promise<RuntimeState> {
     const loaded = await store.load(namespace);
-    return loaded
-      ? { ...loaded, pendingCampaignCreations: loaded.pendingCampaignCreations ?? {} }
-      : createEmptyRuntimeState(manifest.initialState.campaigns);
+    if (loaded) return normalizeRuntimeState(loaded);
+    return createEmptyRuntimeState(manifest.initialState);
+  }
+
+  function normalizeRuntimeState(state: RuntimeState): RuntimeState {
+    return {
+      currentPlayerId: state.currentPlayerId,
+      players: state.players,
+      campaigns: state.campaigns,
+      invitations: state.invitations || {},
+      commandResults: state.commandResults,
+      joinCommandResults: state.joinCommandResults || {},
+      pendingCampaignCreations: state.pendingCampaignCreations || {},
+      pendingJoins: state.pendingJoins || {},
+      position: state.position,
+    };
   }
 
   async function currentPlayer(state?: RuntimeState) {
@@ -76,15 +160,16 @@ export function createStatefulMockRuntime({
       : null;
   }
 
-  function scheduleConfirmation(
+  function scheduleCampaignConfirmation(
     command: CreateCampaignCommand,
     playerId: string,
+    displayName: string,
   ): Promise<CreateCampaignResult> {
     let resolveConfirmation!: (result: CreateCampaignResult) => void;
     const confirmation = new Promise<CreateCampaignResult>((resolve) => {
       resolveConfirmation = resolve;
     });
-    pendingConfirmations.set(command.commandId, confirmation);
+    pendingCampaignConfirmations.set(command.commandId, confirmation);
     runtimeExecution.schedule(async () => {
       const confirmationState = await readState();
       let finalResult: CreateCampaignResult;
@@ -102,23 +187,37 @@ export function createStatefulMockRuntime({
         };
       } else {
         const campaignId = campaignIdFor(manifest.seed, command.commandId);
+        const shortCode = shortCodeFor(manifest.seed, command.commandId);
+        const linkToken = `invite-${campaignId}`;
         confirmationState.position += 1;
         confirmationState.campaigns[campaignId] = {
           campaignId,
           name: command.payload.name.trim(),
           phase: 'preparation',
           ownerId: playerId,
+          ownerDisplayName: displayName,
           memberIds: [playerId],
           maxPlayers: command.payload.maxPlayers,
           rulesVersion: command.payload.rulesVersion,
           tone: command.payload.tone.trim(),
           contentLimits: command.payload.contentLimits.trim(),
           initialSituation: command.payload.initialSituation.trim(),
+          invitations: [{ shortCode, linkPath: `/join/${shortCode}` }],
+          characterProgress: { [playerId]: { hasCharacter: false } },
           capabilities: {
             canCreateCharacter: true,
             canManageInvitations: true,
           },
         };
+        const invitation: InvitationSeed = {
+          inviteRef: shortCode,
+          shortCode,
+          linkToken,
+          campaignId,
+          status: 'active',
+        };
+        confirmationState.invitations[normalizeInviteRef(shortCode)] = invitation;
+        confirmationState.invitations[normalizeInviteRef(linkToken)] = invitation;
         finalResult = {
           kind: 'confirmed',
           commandId: command.commandId,
@@ -135,7 +234,74 @@ export function createStatefulMockRuntime({
         outcome: finalResult.kind,
       });
       await store.save(namespace, confirmationState);
-      pendingConfirmations.delete(command.commandId);
+      pendingCampaignConfirmations.delete(command.commandId);
+      resolveConfirmation(finalResult);
+    });
+    return confirmation;
+  }
+
+  function scheduleJoinConfirmation(
+    command: JoinCampaignCommand,
+    playerId: string,
+  ): Promise<JoinCampaignResult> {
+    let resolveConfirmation!: (result: JoinCampaignResult) => void;
+    const confirmation = new Promise<JoinCampaignResult>((resolve) => {
+      resolveConfirmation = resolve;
+    });
+    pendingJoinConfirmations.set(command.commandId, confirmation);
+    runtimeExecution.schedule(async () => {
+      const confirmationState = await readState();
+      let finalResult: JoinCampaignResult;
+      if (manifest.faultRules.some(
+        (rule) => rule.operation === 'joinCampaign' && rule.outcome === 'rejected',
+      )) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'invitation.join.unavailable',
+            category: 'dependency',
+            retry: 'manual',
+          },
+        };
+      } else {
+        const preview = buildPreview(confirmationState, command.inviteRef, playerId);
+        if (preview.status !== 'available') {
+          finalResult = {
+            kind: 'rejected',
+            commandId: command.commandId,
+            problem: {
+              code: `invitation.${preview.status}`,
+              category: preview.status === 'full' ? 'capacity' : 'notFound',
+              retry: 'never',
+            },
+          };
+        } else {
+          const campaign = confirmationState.campaigns[preview.campaignId];
+          campaign.memberIds = [...campaign.memberIds, playerId];
+          campaign.characterProgress = {
+            ...campaign.characterProgress,
+            [playerId]: { hasCharacter: false },
+          };
+          confirmationState.position += 1;
+          finalResult = {
+            kind: 'confirmed',
+            commandId: command.commandId,
+            campaignId: campaign.campaignId,
+            eventIds: [`event-player-joined-${confirmationState.position}`],
+            position: String(confirmationState.position),
+          };
+        }
+      }
+      confirmationState.joinCommandResults[command.commandId] = finalResult;
+      delete confirmationState.pendingJoins[command.commandId];
+      record({
+        operation: 'joinCampaign',
+        commandId: command.commandId,
+        outcome: finalResult.kind,
+      });
+      await store.save(namespace, confirmationState);
+      pendingJoinConfirmations.delete(command.commandId);
       resolveConfirmation(finalResult);
     });
     return confirmation;
@@ -179,7 +345,7 @@ export function createStatefulMockRuntime({
         const savedState = await readState();
         const previous = savedState.commandResults[command.commandId];
         if (previous) return previous;
-        const pending = pendingCommands.get(command.commandId);
+        const pending = pendingCampaignCommands.get(command.commandId);
         if (pending) return pending;
 
         record({
@@ -191,7 +357,7 @@ export function createStatefulMockRuntime({
         const commandResult = new Promise<CreateCampaignResult>((resolve) => {
           resolveCommand = resolve;
         });
-        pendingCommands.set(command.commandId, commandResult);
+        pendingCampaignCommands.set(command.commandId, commandResult);
         runtimeExecution.schedule(async () => {
           const state = await readState();
           const player = await currentPlayer(state);
@@ -239,8 +405,8 @@ export function createStatefulMockRuntime({
             });
             await store.save(namespace, state);
 
-            scheduleConfirmation(command, player.playerId);
-            pendingCommands.delete(command.commandId);
+            scheduleCampaignConfirmation(command, player.playerId, player.displayName);
+            pendingCampaignCommands.delete(command.commandId);
             resolveCommand(accepted);
             return;
           }
@@ -253,19 +419,137 @@ export function createStatefulMockRuntime({
             outcome: result.kind,
           });
           await store.save(namespace, state);
-          pendingCommands.delete(command.commandId);
+          pendingCampaignCommands.delete(command.commandId);
           resolveCommand(result);
         });
         return commandResult;
       },
       async lookupCommand(commandId) {
-        const pending = pendingConfirmations.get(commandId);
+        const pending = pendingCampaignConfirmations.get(commandId);
         if (pending) return pending;
         const state = await readState();
         const result = state.commandResults[commandId];
         const durablePending = state.pendingCampaignCreations[commandId];
         if (result?.kind === 'accepted' && durablePending) {
-          return scheduleConfirmation(durablePending.command, durablePending.playerId);
+          const player = state.players[durablePending.playerId];
+          return scheduleCampaignConfirmation(
+            durablePending.command,
+            durablePending.playerId,
+            player?.displayName ?? 'Игрок',
+          );
+        }
+        return result ?? { kind: 'unknown' as const };
+      },
+      async previewInvitation(inviteRef) {
+        const state = await readState();
+        const player = await currentPlayer(state);
+        return buildPreview(state, inviteRef, player?.playerId ?? null);
+      },
+      async joinCampaign(command) {
+        const savedState = await readState();
+        const previous = savedState.joinCommandResults[command.commandId];
+        if (previous) return previous;
+        const pending = pendingJoinCommands.get(command.commandId);
+        if (pending) return pending;
+
+        record({
+          operation: 'joinCampaign',
+          commandId: command.commandId,
+          outcome: 'requested',
+        });
+        let resolveCommand!: (result: JoinCampaignResult) => void;
+        const commandResult = new Promise<JoinCampaignResult>((resolve) => {
+          resolveCommand = resolve;
+        });
+        pendingJoinCommands.set(command.commandId, commandResult);
+        runtimeExecution.schedule(async () => {
+          const state = await readState();
+          const player = await currentPlayer(state);
+          let immediateResult: JoinCampaignResult | null = null;
+
+          if (!player) {
+            immediateResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'access.sign-in-required',
+                category: 'authorization',
+                retry: 'never',
+              },
+            };
+          } else {
+            const preview = buildPreview(state, command.inviteRef, player.playerId);
+            if (preview.status === 'already-member') {
+              immediateResult = {
+                kind: 'rejected',
+                commandId: command.commandId,
+                problem: {
+                  code: 'invitation.already-member',
+                  category: 'conflict',
+                  retry: 'never',
+                },
+              };
+            } else if (preview.status !== 'available') {
+              immediateResult = {
+                kind: 'rejected',
+                commandId: command.commandId,
+                problem: {
+                  code: `invitation.${preview.status}`,
+                  category: preview.status === 'full' ? 'capacity' : 'notFound',
+                  retry: 'never',
+                },
+              };
+            } else {
+              const accepted: JoinCampaignResult = {
+                kind: 'accepted',
+                commandId: command.commandId,
+              };
+              state.joinCommandResults[command.commandId] = accepted;
+              state.pendingJoins[command.commandId] = {
+                command: {
+                  ...command,
+                  inviteRef: normalizeInviteRef(command.inviteRef),
+                },
+                playerId: player.playerId,
+              };
+              record({
+                operation: 'joinCampaign',
+                commandId: command.commandId,
+                outcome: 'accepted',
+              });
+              await store.save(namespace, state);
+
+              scheduleJoinConfirmation(
+                { ...command, inviteRef: normalizeInviteRef(command.inviteRef) },
+                player.playerId,
+              );
+              pendingJoinCommands.delete(command.commandId);
+              resolveCommand(accepted);
+              return;
+            }
+          }
+
+          const result = immediateResult!;
+          state.joinCommandResults[command.commandId] = result;
+          record({
+            operation: 'joinCampaign',
+            commandId: command.commandId,
+            outcome: result.kind,
+          });
+          await store.save(namespace, state);
+          pendingJoinCommands.delete(command.commandId);
+          resolveCommand(result);
+        });
+        return commandResult;
+      },
+      async lookupJoinCommand(commandId) {
+        const pending = pendingJoinConfirmations.get(commandId);
+        if (pending) return pending;
+        const state = await readState();
+        const result = state.joinCommandResults[commandId];
+        const durablePending = state.pendingJoins[commandId];
+        if (result?.kind === 'accepted' && durablePending) {
+          return scheduleJoinConfirmation(durablePending.command, durablePending.playerId);
         }
         return result ?? { kind: 'unknown' as const };
       },
@@ -278,7 +562,7 @@ export function createStatefulMockRuntime({
         if (!campaign || !player || !campaign.memberIds.includes(player.playerId)) {
           throw new Error('Campaign not found');
         }
-        return campaign;
+        return projectCampaignCenter(campaign, player.playerId);
       },
     },
     navigation: {
@@ -289,7 +573,15 @@ export function createStatefulMockRuntime({
         const campaign = Object.values(state.campaigns).find((candidate) =>
           candidate.memberIds.includes(player.playerId),
         );
-        return campaign ? `/campaigns/${campaign.campaignId}` : '/';
+        if (!campaign) return '/';
+        if (campaign.ownerId === player.playerId) {
+          return `/campaigns/${campaign.campaignId}`;
+        }
+        const progress = campaign.characterProgress[player.playerId];
+        if (!progress?.hasCharacter) {
+          return `/campaigns/${campaign.campaignId}/character`;
+        }
+        return `/campaigns/${campaign.campaignId}`;
       },
     },
   };

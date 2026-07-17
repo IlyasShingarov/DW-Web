@@ -9,7 +9,7 @@ import {
 } from './repositories/localRepositories';
 import { createCampaignDraft } from './model/campaignDraft';
 import { MemoryRuntimeStateStore } from './runtime/runtimeStateStore';
-import { newOwnerScenario } from './runtime/scenarios';
+import { JOIN_INVITE_IDS, joinByInvitationScenario, newOwnerScenario } from './runtime/scenarios';
 import { createStatefulMockRuntime } from './runtime/statefulMockRuntime';
 import type { FrontendRuntime } from './runtime/contracts';
 import { createScenarioHarness } from '../test/scenarioHarness';
@@ -29,6 +29,27 @@ function createHarness(options: Parameters<typeof newOwnerScenario>[0] = {}) {
     store: new MemoryRuntimeStateStore(),
   });
 }
+
+function createJoinRuntime(options: Parameters<typeof joinByInvitationScenario>[0] = {}) {
+  return createStatefulMockRuntime({
+    manifest: joinByInvitationScenario(options),
+    runId: crypto.randomUUID(),
+    store: new MemoryRuntimeStateStore(),
+  });
+}
+
+function createJoinHarness(options: Parameters<typeof joinByInvitationScenario>[0] = {}) {
+  return createScenarioHarness({
+    manifest: joinByInvitationScenario(options),
+    runId: crypto.randomUUID(),
+    store: new MemoryRuntimeStateStore(),
+  });
+}
+
+const joinIdentities = [
+  { identityId: 'invitee', displayName: 'Марина', subtitle: 'Приглашённый игрок' },
+  { identityId: 'campaign-owner', displayName: 'Марта Лис', subtitle: 'Владелец кампании' },
+] as const;
 
 async function reachReview(runtime: FrontendRuntime) {
   const user = userEvent.setup();
@@ -192,5 +213,169 @@ describe('campaign creation UI seam', () => {
 
     await waitFor(() => expect(window.location.pathname).toBe(`/campaigns/${confirmed.campaignId}`));
     expect(await screen.findByRole('heading', { name: 'Каноническая хроника' })).toBeVisible();
+  });
+});
+
+describe('invitation join UI seam', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/'));
+
+  it('shows invitation preview before sign-in', async () => {
+    const runtime = createJoinRuntime();
+    window.history.replaceState(null, '', `/join/${JOIN_INVITE_IDS.shortCode}`);
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...joinIdentities]}
+      />,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+    expect(screen.getByText('Марта Лис')).toBeVisible();
+    expect(screen.getByText(/4 из 5/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Продолжить со входом' })).toBeVisible();
+  });
+
+  it('keeps the invite returnTo through mock sign-in', async () => {
+    const runtime = createJoinRuntime();
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', `/join/${JOIN_INVITE_IDS.shortCode}`);
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...joinIdentities]}
+      />,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Продолжить со входом' }));
+    expect(window.location.pathname).toBe('/sign-in');
+    expect(window.location.search).toMatch(/returnTo=/);
+    expect(new URLSearchParams(window.location.search).get('returnTo')).toBe(
+      `/join/${JOIN_INVITE_IDS.shortCode}`,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Войти как Марина' }));
+    expect(window.location.pathname).toBe(`/join/${JOIN_INVITE_IDS.shortCode}`);
+    expect(await screen.findByRole('button', { name: 'Подтвердить присоединение' })).toBeVisible();
+    expect(
+      screen.getByText(
+        'Приглашение проверено повторно. Присоединение создаст ваше участие, но ещё не персонажа.',
+      ),
+    ).toBeVisible();
+  });
+
+  it('confirms join and opens the participant character entry', async () => {
+    const harness = createJoinHarness();
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', `/join/${JOIN_INVITE_IDS.shortCode}`);
+    render(
+      <App
+        runtime={harness.runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...joinIdentities]}
+      />,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Продолжить со входом' }));
+    await user.click(await screen.findByRole('button', { name: 'Войти как Марина' }));
+    await user.click(await screen.findByRole('button', { name: 'Подтвердить присоединение' }));
+
+    await harness.control.runNext();
+    await waitFor(() => expect(screen.getByText('Команда принята')).toBeVisible());
+    await harness.control.runUntilIdle();
+
+    expect(await screen.findByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+    expect(window.location.pathname).toBe(
+      `/campaigns/${JOIN_INVITE_IDS.campaignId}/character`,
+    );
+    harness.control.assertSatisfied();
+  });
+
+  it('shows typed states for invalid revoked full and unavailable invitations', async () => {
+    const runtime = createJoinRuntime();
+    const cases = [
+      {
+        code: 'ZZZZZZ',
+        message: 'Код не найден',
+      },
+      {
+        code: JOIN_INVITE_IDS.revokedCode,
+        message: 'Приглашение отозвано',
+      },
+      {
+        code: JOIN_INVITE_IDS.fullCode,
+        message: 'В кампании нет свободных мест',
+      },
+      {
+        code: JOIN_INVITE_IDS.unavailableCode,
+        message: 'Приглашение сейчас недоступно',
+      },
+    ] as const;
+
+    for (const { code, message } of cases) {
+      window.history.replaceState(null, '', `/join/${code}`);
+      const view = render(
+        <App
+          runtime={runtime}
+          repositories={new MemoryFrontendRepositories()}
+          identities={[...joinIdentities]}
+        />,
+      );
+
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Подтвердить присоединение' })).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it('canonicalizes an already participating player', async () => {
+    const runtime = createJoinRuntime();
+    await runtime.access.signInMock({ identityId: 'campaign-owner' });
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', `/join/${JOIN_INVITE_IDS.shortCode}`);
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...joinIdentities]}
+      />,
+    );
+
+    expect(await screen.findByText('Вы уже участвуете')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Перейти к кампании' }));
+    expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+  });
+
+  it('keeps player-scoped drafts isolated across mock identities', async () => {
+    const runtime = createJoinRuntime();
+    const repositories = new MemoryFrontendRepositories();
+    const ownerDraft = {
+      ...createCampaignDraft(),
+      name: 'Черновик владельца',
+    };
+    await repositories.campaignCreationDrafts.save(
+      createCampaignDraftRecord('player-owner', 'owner-draft', ownerDraft),
+    );
+
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', `/join/${JOIN_INVITE_IDS.shortCode}`);
+    render(
+      <App
+        runtime={runtime}
+        repositories={repositories}
+        identities={[...joinIdentities]}
+      />,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Продолжить со входом' }));
+    await user.click(await screen.findByRole('button', { name: 'Войти как Марина' }));
+    await user.click(await screen.findByRole('button', { name: 'Подтвердить присоединение' }));
+    expect(await screen.findByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+
+    expect(await repositories.campaignCreationDrafts.load('player-invitee')).toBeNull();
+    expect(await repositories.campaignCreationDrafts.load('player-owner')).toMatchObject({
+      draft: { name: 'Черновик владельца' },
+    });
   });
 });

@@ -23,6 +23,9 @@ async function screenshot(
 }
 
 test('new owner creates a confirmed campaign and reloads its center', async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    window.localStorage.removeItem('dw-journey');
+  });
   await page.goto('/');
   const homeHeading = page.getByRole('heading', { name: 'Истории, которые помнят выбор' });
   await expect(homeHeading).toBeFocused();

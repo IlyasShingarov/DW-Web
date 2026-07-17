@@ -272,6 +272,147 @@ h2 { font-size: 25px; }
 }
 .feature-strip span { color: var(--dw-color-muted); font-size: 14px; }
 
+.join-strip {
+  margin: 0 auto 40px;
+  max-width: 1180px;
+  padding: 28px 32px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr);
+  gap: 28px;
+  align-items: end;
+  border: 1px solid var(--dw-color-border);
+  border-radius: var(--dw-radius-panel);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--dw-color-surface) 88%, var(--dw-color-surface-accent)), var(--dw-color-surface));
+}
+.join-strip h2 {
+  margin: 8px 0 10px;
+  font-family: var(--dw-font-display);
+  font-size: 28px;
+  font-weight: 700;
+}
+.join-strip p { color: var(--dw-color-muted); line-height: 1.55; }
+.join-code-form label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--dw-color-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+.join-code-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+}
+.join-code-row input {
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--dw-color-control-border);
+  border-radius: 8px;
+  background: var(--dw-color-control);
+  color: var(--dw-color-text);
+  font: inherit;
+}
+.invite-summary {
+  margin: 20px 0 28px;
+  display: grid;
+  gap: 12px;
+}
+.invite-summary div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--dw-color-divider);
+}
+.invite-summary span { color: var(--dw-color-muted); }
+.notice {
+  margin: 0 0 20px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--dw-color-border);
+  background: var(--dw-color-surface-accent);
+}
+.notice.danger {
+  border-color: var(--dw-color-danger-border);
+  background: var(--dw-color-danger-surface);
+  color: var(--dw-color-danger-text);
+}
+.notice.warning {
+  border-color: var(--dw-color-warning-border);
+  background: var(--dw-color-warning-surface);
+  color: var(--dw-color-warning-text);
+}
+.notice.accent {
+  border-color: color-mix(in srgb, var(--dw-color-accent) 35%, var(--dw-color-border));
+  background: color-mix(in srgb, var(--dw-color-surface-accent) 70%, white);
+}
+.button.secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 18px;
+  border: 1px solid var(--dw-color-border);
+  border-radius: 8px;
+  color: var(--dw-color-text);
+  background: var(--dw-color-control);
+  text-decoration: none;
+  font-weight: 700;
+}
+.invite-share {
+  margin: 20px 0;
+  padding: 16px;
+  border: 1px dashed var(--dw-color-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dw-color-surface) 80%, var(--dw-color-surface-accent));
+}
+.invite-share p { margin: 6px 0; }
+.invite-share code {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+.join-card {
+  color: var(--dw-color-text);
+  background: var(--dw-color-surface);
+}
+.join-card .eyebrow {
+  color: var(--dw-color-accent);
+}
+.join-card .lead {
+  color: var(--dw-color-lead);
+}
+.join-card .invite-summary span {
+  color: var(--dw-color-muted);
+}
+.join-card .invite-summary strong {
+  color: var(--dw-color-text);
+}
+.join-card .button.primary {
+  color: var(--dw-color-control);
+  background: var(--dw-color-accent);
+  border-color: var(--dw-color-accent);
+}
+.character-entry {
+  color: var(--dw-color-text);
+  background: var(--dw-color-surface);
+}
+.join-card .button,
+.character-entry .button {
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .join-strip {
+    grid-template-columns: 1fr;
+  }
+  .join-code-row {
+    grid-template-columns: 1fr;
+  }
+}
+
 .page-card {
   margin: 64px auto;
   padding: 40px;

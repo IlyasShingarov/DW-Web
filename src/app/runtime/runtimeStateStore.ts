@@ -3,16 +3,25 @@ import type {
   CreateCampaignCommand,
   CreateCampaignResult,
   CurrentPlayer,
+  JoinCampaignCommand,
+  JoinCampaignResult,
 } from './contracts';
+import type { InvitationSeed } from './scenarios';
 import Dexie, { type EntityTable } from 'dexie';
 
 export type RuntimeState = {
   currentPlayerId: string | null;
   players: Record<string, CurrentPlayer>;
   campaigns: Record<string, CampaignCenter>;
+  invitations: Record<string, InvitationSeed>;
   commandResults: Record<string, CreateCampaignResult>;
+  joinCommandResults: Record<string, JoinCampaignResult>;
   pendingCampaignCreations: Record<string, {
     command: CreateCampaignCommand;
+    playerId: string;
+  }>;
+  pendingJoins: Record<string, {
+    command: JoinCampaignCommand;
     playerId: string;
   }>;
   position: number;
@@ -57,7 +66,7 @@ export class IndexedDbRuntimeStateStore implements RuntimeStateStore {
 
   async load(namespace: string): Promise<RuntimeState | null> {
     const record = await this.database.runtimeStates.get(namespace);
-    return record ? record.state : null;
+    return record ? normalizeRuntimeState(record.state) : null;
   }
 
   async save(namespace: string, state: RuntimeState): Promise<void> {
@@ -69,17 +78,56 @@ export class IndexedDbRuntimeStateStore implements RuntimeStateStore {
   }
 }
 
-export function createEmptyRuntimeState(
-  initialCampaigns: CampaignCenter[] = [],
-): RuntimeState {
+function normalizeRuntimeState(state: RuntimeState): RuntimeState {
+  return {
+    ...state,
+    invitations: state.invitations ?? {},
+    joinCommandResults: state.joinCommandResults ?? {},
+    pendingCampaignCreations: state.pendingCampaignCreations ?? {},
+    pendingJoins: state.pendingJoins ?? {},
+  };
+}
+
+export function createEmptyRuntimeState(initial: {
+  campaigns?: CampaignCenter[];
+  invitations?: InvitationSeed[];
+} = {}): RuntimeState {
+  const campaigns = initial.campaigns ?? [];
+  const invitations = initial.invitations ?? [];
   return {
     currentPlayerId: null,
     players: {},
     campaigns: Object.fromEntries(
-      initialCampaigns.map((campaign) => [campaign.campaignId, campaign]),
+      campaigns.map((campaign) => [campaign.campaignId, campaign]),
+    ),
+    invitations: Object.fromEntries(
+      invitations.flatMap((invitation) => [
+        [normalizeInviteRef(invitation.shortCode), invitation],
+        [normalizeInviteRef(invitation.linkToken), invitation],
+        [normalizeInviteRef(invitation.inviteRef), invitation],
+      ]),
     ),
     commandResults: {},
+    joinCommandResults: {},
     pendingCampaignCreations: {},
+    pendingJoins: {},
     position: 0,
   };
+}
+
+export function normalizeInviteRef(inviteRef: string): string {
+  return inviteRef.trim().toUpperCase();
+}
+
+export function shortCodeFor(seed: number, commandId: string): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let hash = seed;
+  for (const char of commandId) {
+    hash = (hash * 33 + char.charCodeAt(0)) >>> 0;
+  }
+  const chars = Array.from({ length: 6 }, (_, index) => {
+    hash = (hash * 1664525 + 1013904223 + index) >>> 0;
+    return alphabet[hash % alphabet.length];
+  });
+  return `${chars.slice(0, 3).join('')}-${chars.slice(3).join('')}`;
 }
