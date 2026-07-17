@@ -74,6 +74,14 @@ export function createScenarioHarness(options: RuntimeOptions): ScenarioHarness 
         ) {
           throw new Error('Expected checkpoint was not reached: session-started');
         }
+        if (
+          checkpoints.includes('intent-confirmed') &&
+          !trace.some(
+            (entry) => entry.operation === 'submitIntent' && entry.outcome === 'confirmed',
+          )
+        ) {
+          throw new Error('Expected checkpoint was not reached: intent-confirmed');
+        }
       },
     },
   };

@@ -1,4 +1,4 @@
-import type { CampaignCenter } from './contracts';
+import type { CampaignCenter, GameEvent } from './contracts';
 
 export type InvitationSeed = {
   inviteRef: string;
@@ -8,11 +8,23 @@ export type InvitationSeed = {
   status: 'active' | 'revoked' | 'unavailable';
 };
 
+export type SeededSession = {
+  sessionId: string;
+  campaignId: string;
+  ownerId: string;
+  memberIds: string[];
+  startedAt: string;
+  sceneTitle: string;
+  capabilities?: {
+    canSubmitIntent: boolean;
+  };
+};
+
 export type NewOwnerScenarioManifest = {
   scenarioId: 'new-owner-campaign';
   schemaVersion: 1;
   seed: 1901;
-  initialState: { campaigns: []; invitations: []; };
+  initialState: { campaigns: []; invitations: [] };
   identities: Array<{
     identityId: 'new-owner';
     playerId: 'player-new-owner';
@@ -22,7 +34,7 @@ export type NewOwnerScenarioManifest = {
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-16T10:00:00.000Z' };
   faultRules: Array<{
-    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession';
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession' | 'submitIntent';
     outcome: 'rejected';
   }>;
   expectedCheckpoints: Array<'campaign-created'>;
@@ -52,7 +64,7 @@ export type JoinByInvitationScenarioManifest = {
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-17T12:00:00.000Z' };
   faultRules: Array<{
-    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession';
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession' | 'submitIntent';
     outcome: 'rejected';
   }>;
   expectedCheckpoints: Array<'player-joined'>;
@@ -84,16 +96,41 @@ export type TwoActorLobbyScenarioManifest = {
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-17T14:00:00.000Z' };
   faultRules: Array<{
-    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession';
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession' | 'submitIntent';
     outcome: 'rejected';
   }>;
   expectedCheckpoints: Array<'session-started'>;
 };
 
+export type FirstConfirmedEventScenarioManifest = {
+  scenarioId: 'first-confirmed-event';
+  schemaVersion: 1;
+  seed: 2001;
+  initialState: {
+    campaigns: CampaignCenter[];
+    sessions: SeededSession[];
+    events: GameEvent[];
+  };
+  identities: Array<{
+    identityId: 'session-player';
+    playerId: 'player-session';
+    displayName: string;
+  }>;
+  expectedCommands: Array<'submitIntent'>;
+  actorScripts: [];
+  virtualTime: { startsAt: '2026-07-16T21:00:00.000Z' };
+  faultRules: Array<{
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession' | 'submitIntent';
+    outcome: 'rejected';
+  }>;
+  expectedCheckpoints: Array<'intent-confirmed'>;
+};
+
 export type ScenarioManifest =
   | NewOwnerScenarioManifest
   | JoinByInvitationScenarioManifest
-  | TwoActorLobbyScenarioManifest;
+  | TwoActorLobbyScenarioManifest
+  | FirstConfirmedEventScenarioManifest;
 
 export const JOIN_INVITE_IDS = {
   campaignId: 'campaign-invite-dorville',
@@ -361,3 +398,105 @@ export function twoActorLobbyScenario(
     expectedCheckpoints: ['session-started'],
   };
 }
+
+const SEEDED_CAMPAIGN_ID = 'campaign-seed-dorville';
+const SEEDED_SESSION_ID = 'session-seed-aqueduct';
+
+export function firstConfirmedEventScenario(
+  options: {
+    submitIntent?: 'confirmed' | 'rejected';
+  } = {},
+): FirstConfirmedEventScenarioManifest {
+  const campaign: CampaignCenter = {
+    campaignId: SEEDED_CAMPAIGN_ID,
+    name: 'Тени над Дорвилем',
+    phase: 'active',
+    activeSessionId: SEEDED_SESSION_ID,
+    ownerId: 'player-session',
+    ownerDisplayName: 'Алексей',
+    memberIds: ['player-session'],
+    maxPlayers: 4,
+    rulesVersion: 'dw-classic',
+    tone: 'Героическое фэнтези',
+    contentLimits: 'Согласуем границы до первой сессии',
+    initialSituation: 'Колокол заброшенной башни звонит сам по себе.',
+    invitations: [],
+    characterProgress: {
+      'player-session': {
+        hasCharacter: true,
+        character: {
+          name: 'Эйра',
+          characterClass: 'wizard',
+          look: 'Внимательный взгляд',
+          bond: 'Долг перед старым другом',
+        },
+      },
+    },
+    capabilities: {
+      canCreateCharacter: false,
+      canManageInvitations: true,
+      canOpenLobby: false,
+    },
+  };
+
+  const session: SeededSession = {
+    sessionId: SEEDED_SESSION_ID,
+    campaignId: SEEDED_CAMPAIGN_ID,
+    ownerId: 'player-session',
+    memberIds: ['player-session'],
+    startedAt: '2026-07-16T21:00:00.000Z',
+    sceneTitle: 'Печать под мостовой',
+  };
+
+  const events: GameEvent[] = [
+    {
+      eventId: 'event-seed-scene',
+      position: '1',
+      type: 'state',
+      occurredAt: '2026-07-16T21:08:00.000Z',
+      campaignId: SEEDED_CAMPAIGN_ID,
+      sessionId: SEEDED_SESSION_ID,
+      text: 'Началась сцена «Печать под мостовой»',
+    },
+    {
+      eventId: 'event-seed-narration',
+      position: '2',
+      type: 'narration',
+      occurredAt: '2026-07-16T21:09:00.000Z',
+      campaignId: SEEDED_CAMPAIGN_ID,
+      sessionId: SEEDED_SESSION_ID,
+      actorName: 'Рассказчик',
+      text: 'Каменная дверь поддаётся не сразу. Из щели тянет холодом, и пламя фонаря на миг становится синим.',
+    },
+  ];
+
+  return {
+    scenarioId: 'first-confirmed-event',
+    schemaVersion: 1,
+    seed: 2001,
+    initialState: {
+      campaigns: [campaign],
+      sessions: [session],
+      events,
+    },
+    identities: [
+      {
+        identityId: 'session-player',
+        playerId: 'player-session',
+        displayName: 'Алексей',
+      },
+    ],
+    expectedCommands: ['submitIntent'],
+    actorScripts: [],
+    virtualTime: { startsAt: '2026-07-16T21:00:00.000Z' },
+    faultRules: options.submitIntent === 'rejected'
+      ? [{ operation: 'submitIntent', outcome: 'rejected' }]
+      : [],
+    expectedCheckpoints: ['intent-confirmed'],
+  };
+}
+
+export const SEEDED_IDS = {
+  campaignId: SEEDED_CAMPAIGN_ID,
+  sessionId: SEEDED_SESSION_ID,
+} as const;

@@ -19,12 +19,15 @@ import type {
   SetReadyResult,
   StartSessionCommand,
   StartSessionResult,
+  SubmitSessionIntentCommand,
+  SubmitSessionIntentResult,
 } from './contracts';
 import {
   characterDraftKey,
   createEmptyRuntimeState,
   normalizeInviteRef,
   shortCodeFor,
+  type RuntimeSession,
   type RuntimeState,
   type RuntimeStateStore,
 } from './runtimeStateStore';
@@ -65,6 +68,10 @@ function validateManifest(manifest: ScenarioManifest): void {
   } else if (manifest.scenarioId === 'two-actor-lobby') {
     if (!manifest.expectedCommands.includes('startSession')) {
       throw new Error('Scenario must declare the startSession command');
+    }
+  } else if (manifest.scenarioId === 'first-confirmed-event') {
+    if (!manifest.expectedCommands.includes('submitIntent')) {
+      throw new Error('Scenario must declare the submitIntent command');
     }
   }
   if (new Set(manifest.identities.map(({ identityId }) => identityId)).size !== manifest.identities.length) {
@@ -148,6 +155,15 @@ function projectCampaignCenter(
   };
 }
 
+function actorNameFor(state: RuntimeState, campaignId: string, playerId: string): string {
+  const campaign = state.campaigns[campaignId];
+  return (
+    campaign?.characterProgress[playerId]?.character?.name ??
+    state.players[playerId]?.displayName ??
+    'Игрок'
+  );
+}
+
 const SESSION_PLAYER_KEY = 'dw-current-player-id';
 
 function readSessionPlayerId(): string | null {
@@ -187,6 +203,8 @@ export function createStatefulMockRuntime({
   const pendingReadyConfirmations = new Map<string, Promise<SetReadyResult>>();
   const pendingStartCommands = new Map<string, Promise<StartSessionResult>>();
   const pendingStartConfirmations = new Map<string, Promise<StartSessionResult>>();
+  const pendingIntentCommands = new Map<string, Promise<SubmitSessionIntentResult>>();
+  const pendingIntentConfirmations = new Map<string, Promise<SubmitSessionIntentResult>>();
   let viewerPlayerId: string | null = null;
   const runtimeExecution: RuntimeExecution = execution ?? {
     schedule: (task) => queueMicrotask(() => void task()),
@@ -205,14 +223,16 @@ export function createStatefulMockRuntime({
       invitations?: InvitationSeed[];
       readiness?: RuntimeState['readiness'];
       presence?: RuntimeState['presence'];
-      sessions?: RuntimeState['sessions'];
+      sessions?: RuntimeSession[];
+      events?: RuntimeState['events'];
     };
     const state = createEmptyRuntimeState({
       campaigns: Array.isArray(initial.campaigns) ? initial.campaigns : [],
       invitations: Array.isArray(initial.invitations) ? initial.invitations : [],
       readiness: initial.readiness,
       presence: initial.presence,
-      sessions: initial.sessions,
+      sessions: Array.isArray(initial.sessions) ? initial.sessions : [],
+      events: Array.isArray(initial.events) ? initial.events : [],
     });
     for (const identity of manifest.identities) {
       state.players[identity.playerId] = {
@@ -233,16 +253,20 @@ export function createStatefulMockRuntime({
       readiness: state.readiness || {},
       presence: state.presence || {},
       sessions: state.sessions || {},
+      events: state.events || [],
       commandResults: state.commandResults,
       joinCommandResults: state.joinCommandResults || {},
       completeCharacterResults: state.completeCharacterResults || {},
       readyCommandResults: state.readyCommandResults || {},
       startSessionResults: state.startSessionResults || {},
+      sessionCommandResults: state.sessionCommandResults || {},
       pendingCampaignCreations: state.pendingCampaignCreations || {},
       pendingJoins: state.pendingJoins || {},
       pendingCharacterCompletions: state.pendingCharacterCompletions || {},
       pendingReadyCommands: state.pendingReadyCommands || {},
       pendingStartSessions: state.pendingStartSessions || {},
+      pendingSessionIntents: state.pendingSessionIntents || {},
+      narrationProgress: state.narrationProgress ?? null,
       position: state.position,
     };
   }
@@ -641,19 +665,33 @@ export function createStatefulMockRuntime({
             .toLowerCase()
             .replace(/[^a-z0-9-]+/g, '-')
             .replace(/^-|-$/g, '');
+          const sceneTitle = campaign.initialSituation;
           campaign.phase = 'active';
           campaign.activeSessionId = sessionId;
           confirmationState.sessions[sessionId] = {
             sessionId,
             campaignId: campaign.campaignId,
+            ownerId: campaign.ownerId,
+            memberIds: campaign.memberIds,
             startedAt: manifest.virtualTime.startsAt,
+            sceneTitle,
           };
+          const sceneEventId = `event-session-started-${confirmationState.position}`;
+          confirmationState.events.push({
+            eventId: sceneEventId,
+            position: String(confirmationState.position),
+            type: 'state',
+            occurredAt: manifest.virtualTime.startsAt,
+            campaignId: campaign.campaignId,
+            sessionId,
+            text: `Началась сцена «${sceneTitle}»`,
+          });
           finalResult = {
             kind: 'confirmed',
             commandId: command.commandId,
             campaignId: command.campaignId,
             sessionId,
-            eventIds: [`event-session-started-${confirmationState.position}`],
+            eventIds: [sceneEventId],
             position: String(confirmationState.position),
           };
         }
@@ -667,6 +705,84 @@ export function createStatefulMockRuntime({
       });
       await store.save(namespace, confirmationState);
       pendingStartConfirmations.delete(command.commandId);
+      resolveConfirmation(finalResult);
+    });
+    return confirmation;
+  }
+
+  function scheduleIntentConfirmation(
+    command: SubmitSessionIntentCommand,
+    playerId: string,
+  ): Promise<SubmitSessionIntentResult> {
+    let resolveConfirmation!: (result: SubmitSessionIntentResult) => void;
+    const confirmation = new Promise<SubmitSessionIntentResult>((resolve) => {
+      resolveConfirmation = resolve;
+    });
+    pendingIntentConfirmations.set(command.commandId, confirmation);
+    runtimeExecution.schedule(async () => {
+      const confirmationState = await readState();
+      let finalResult: SubmitSessionIntentResult;
+      if (manifest.faultRules.some(
+        (rule) => rule.operation === 'submitIntent' && rule.outcome === 'rejected',
+      )) {
+        confirmationState.narrationProgress = null;
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'session.intent.unavailable',
+            category: 'dependency',
+            retry: 'manual',
+          },
+        };
+      } else {
+        const session = confirmationState.sessions[command.sessionId];
+        const actorName = actorNameFor(confirmationState, session.campaignId, playerId);
+        confirmationState.position += 1;
+        const actionPosition = String(confirmationState.position);
+        const actionEventId = `event-action-${command.commandId}`;
+        confirmationState.events.push({
+          eventId: actionEventId,
+          position: actionPosition,
+          type: 'action',
+          occurredAt: manifest.virtualTime.startsAt,
+          campaignId: session.campaignId,
+          sessionId: command.sessionId,
+          commandId: command.commandId,
+          actorName,
+          text: command.text.trim(),
+        });
+        confirmationState.position += 1;
+        const narrationPosition = String(confirmationState.position);
+        const narrationEventId = `event-narration-${command.commandId}`;
+        confirmationState.events.push({
+          eventId: narrationEventId,
+          position: narrationPosition,
+          type: 'narration',
+          occurredAt: manifest.virtualTime.startsAt,
+          campaignId: session.campaignId,
+          sessionId: command.sessionId,
+          commandId: command.commandId,
+          actorName: 'Рассказчик',
+          text: 'Ключ входит в углубление. Камень тихо отвечает, и холодный воздух наполняет проход.',
+        });
+        confirmationState.narrationProgress = null;
+        finalResult = {
+          kind: 'confirmed',
+          commandId: command.commandId,
+          eventIds: [actionEventId, narrationEventId],
+          position: narrationPosition,
+        };
+      }
+      confirmationState.sessionCommandResults[command.commandId] = finalResult;
+      delete confirmationState.pendingSessionIntents[command.commandId];
+      record({
+        operation: 'submitIntent',
+        commandId: command.commandId,
+        outcome: finalResult.kind,
+      });
+      await store.save(namespace, confirmationState);
+      pendingIntentConfirmations.delete(command.commandId);
       resolveConfirmation(finalResult);
     });
     return confirmation;
@@ -1260,21 +1376,166 @@ export function createStatefulMockRuntime({
         const player = await currentPlayer(state);
         const session = state.sessions[sessionId];
         const campaign = session ? state.campaigns[session.campaignId] : undefined;
-        if (!session || !campaign || !player || !campaign.memberIds.includes(player.playerId)) {
+        if (!session || !campaign || !player || !session.memberIds.includes(player.playerId)) {
           throw new Error('Session unavailable');
         }
         touchPresence(state, campaign.campaignId, player.playerId);
         await store.save(namespace, state);
+        const characterName = actorNameFor(state, campaign.campaignId, player.playerId);
         return {
           sessionId,
           campaignId: campaign.campaignId,
           campaignName: campaign.name,
+          sceneTitle: session.sceneTitle,
+          characterName,
+          playerDisplayName: player.displayName,
+          spotlightName: characterName,
           phase: 'active' as const,
-          members: campaign.memberIds.map((memberId) => ({
+          presetId: 'history-center' as const,
+          capabilities: {
+            canSubmitIntent: session.capabilities?.canSubmitIntent ?? true,
+          },
+          members: session.memberIds.map((memberId) => ({
             playerId: memberId,
             displayName: state.players[memberId]?.displayName ?? 'Игрок',
             characterName: campaign.characterProgress[memberId]?.character?.name,
           })),
+        };
+      },
+      async submitIntent(command) {
+        const savedState = await readState();
+        const previous = savedState.sessionCommandResults[command.commandId];
+        if (previous) return previous;
+        const pending = pendingIntentCommands.get(command.commandId);
+        if (pending) return pending;
+
+        record({
+          operation: 'submitIntent',
+          commandId: command.commandId,
+          outcome: 'requested',
+        });
+        let resolveCommand!: (result: SubmitSessionIntentResult) => void;
+        const commandResult = new Promise<SubmitSessionIntentResult>((resolve) => {
+          resolveCommand = resolve;
+        });
+        pendingIntentCommands.set(command.commandId, commandResult);
+        runtimeExecution.schedule(async () => {
+          const state = await readState();
+          const player = await currentPlayer(state);
+          const session = state.sessions[command.sessionId];
+          let immediateResult: SubmitSessionIntentResult | null = null;
+          const text = command.text.trim();
+
+          if (!player) {
+            immediateResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'access.sign-in-required',
+                category: 'authorization',
+                retry: 'never',
+              },
+            };
+          } else if (!session || !session.memberIds.includes(player.playerId)) {
+            immediateResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'session.not-found',
+                category: 'notFound',
+                retry: 'never',
+              },
+            };
+          } else if (!(session.capabilities?.canSubmitIntent ?? true)) {
+            immediateResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'session.intent.forbidden',
+                category: 'authorization',
+                retry: 'never',
+              },
+            };
+          } else if (!text) {
+            immediateResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'session.intent.validation',
+                category: 'validation',
+                retry: 'never',
+                fieldIssues: [{ path: 'text', code: 'session.intent.text.invalid' }],
+              },
+            };
+          } else {
+            const accepted: SubmitSessionIntentResult = {
+              kind: 'accepted',
+              commandId: command.commandId,
+            };
+            state.sessionCommandResults[command.commandId] = accepted;
+            state.pendingSessionIntents[command.commandId] = {
+              command: { ...command, text },
+              playerId: player.playerId,
+            };
+            state.narrationProgress = {
+              sessionId: command.sessionId,
+              text: 'Ключ входит в углубление, но прежде чем персонаж успевает повернуть его…',
+            };
+            record({
+              operation: 'submitIntent',
+              commandId: command.commandId,
+              outcome: 'accepted',
+            });
+            await store.save(namespace, state);
+
+            scheduleIntentConfirmation({ ...command, text }, player.playerId);
+            pendingIntentCommands.delete(command.commandId);
+            resolveCommand(accepted);
+            return;
+          }
+
+          const result = immediateResult!;
+          state.sessionCommandResults[command.commandId] = result;
+          record({
+            operation: 'submitIntent',
+            commandId: command.commandId,
+            outcome: result.kind,
+          });
+          await store.save(namespace, state);
+          pendingIntentCommands.delete(command.commandId);
+          resolveCommand(result);
+        });
+        return commandResult;
+      },
+      async lookupCommand(commandId) {
+        const pending = pendingIntentConfirmations.get(commandId);
+        if (pending) return pending;
+        const state = await readState();
+        const result = state.sessionCommandResults[commandId];
+        const durablePending = state.pendingSessionIntents[commandId];
+        if (result?.kind === 'accepted' && durablePending) {
+          return scheduleIntentConfirmation(durablePending.command, durablePending.playerId);
+        }
+        return result ?? { kind: 'unknown' as const };
+      },
+      async getNarrationProgress(sessionId) {
+        const state = await readState();
+        const progress = state.narrationProgress;
+        return progress?.sessionId === sessionId ? progress : null;
+      },
+    },
+    history: {
+      async getEvents({ sessionId }) {
+        const state = await readState();
+        const player = await currentPlayer(state);
+        const session = state.sessions[sessionId];
+        if (!session || !player || !session.memberIds.includes(player.playerId)) {
+          throw new Error('Session not found');
+        }
+        return {
+          events: state.events
+            .filter((event) => event.sessionId === sessionId)
+            .sort((left, right) => Number(left.position) - Number(right.position)),
         };
       },
     },

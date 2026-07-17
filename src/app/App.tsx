@@ -29,8 +29,10 @@ import type {
   CampaignCenter,
   CurrentPlayer,
   FrontendRuntime,
+  GameEvent,
   InvitationPreview,
   LobbyView,
+  NarrationProgress,
   SessionWorkspace,
 } from './runtime/contracts';
 import {
@@ -38,6 +40,8 @@ import {
   createCharacterDraftRecord,
   createPendingCampaignCommand,
   createPendingCharacterCommand,
+  createPendingSessionCommand,
+  createSessionIntentDraftRecord,
   type FrontendRepositories,
 } from './repositories/localRepositories';
 
@@ -47,12 +51,31 @@ export type MockIdentityOption = {
   subtitle: string;
 };
 
+export type AppEntry =
+  | { kind: 'create-campaign'; identityId: 'new-owner' }
+  | { kind: 'seeded-session'; identityId: 'session-player'; sessionId: string };
+
 type BrowserLocation = { pathname: string; search: string };
 type Navigate = (to: string, options?: { replace?: boolean }) => void;
+
+const DEFAULT_ENTRY: AppEntry = { kind: 'create-campaign', identityId: 'new-owner' };
 
 const DEFAULT_IDENTITIES: MockIdentityOption[] = [
   { identityId: 'new-owner', displayName: 'Алексей', subtitle: 'Новый игрок' },
 ];
+
+function identitiesForEntry(entry: AppEntry): MockIdentityOption[] {
+  if (entry.kind === 'seeded-session') {
+    return [
+      {
+        identityId: entry.identityId,
+        displayName: 'Алексей',
+        subtitle: 'Игрок сессии',
+      },
+    ];
+  }
+  return DEFAULT_IDENTITIES;
+}
 
 function readLocation(): BrowserLocation {
   return { pathname: window.location.pathname, search: window.location.search };
@@ -129,12 +152,15 @@ function Shell({
 export function App({
   runtime,
   repositories,
-  identities = DEFAULT_IDENTITIES,
+  identities,
+  entry = DEFAULT_ENTRY,
 }: {
   runtime: FrontendRuntime;
   repositories: FrontendRepositories;
   identities?: MockIdentityOption[];
+  entry?: AppEntry;
 }) {
+  const resolvedIdentities = identities ?? identitiesForEntry(entry);
   const [location, navigate] = useBrowserNavigation();
   const [player, setPlayer] = useState<CurrentPlayer | null | undefined>();
   const joinMatch = location.pathname.match(/^\/join\/([^/]+)$/);
@@ -202,6 +228,16 @@ export function App({
       });
       return () => { active = false; };
     }
+    if (location.pathname === '/' && entry.kind === 'seeded-session') {
+      let active = true;
+      void runtime.navigation.getCanonicalRoute().then((canonicalRoute) => {
+        if (!active) return;
+        if (canonicalRoute.startsWith('/sessions/')) {
+          navigate(canonicalRoute, { replace: true });
+        }
+      });
+      return () => { active = false; };
+    }
     if (!/^\/campaigns\/[^/]+$/.test(location.pathname)) return;
     let active = true;
     void runtime.navigation.getCanonicalRoute().then((canonicalRoute) => {
@@ -211,9 +247,10 @@ export function App({
       }
     });
     return () => { active = false; };
-  }, [characterMatch, joinMatch, lobbyMatch, location.pathname, navigate, player, runtime, sessionMatch]);
+  }, [characterMatch, entry.kind, joinMatch, lobbyMatch, location.pathname, navigate, player, runtime, sessionMatch]);
 
   useLayoutEffect(() => {
+    if (/^\/sessions\//.test(location.pathname)) return;
     const heading = document.querySelector<HTMLElement>('main h1');
     heading?.setAttribute('tabindex', '-1');
     heading?.focus();
@@ -223,16 +260,28 @@ export function App({
     return <div className="boot-state" role="status">Открываем хронику…</div>;
   }
 
+  if (sessionMatch && player) {
+    return (
+      <SessionWorkspacePage
+        runtime={runtime}
+        repositories={repositories}
+        player={player}
+        sessionId={sessionMatch[1]}
+        navigate={navigate}
+      />
+    );
+  }
+
   let content: ReactNode;
   if (location.pathname === '/') {
-    content = <Home player={player} navigate={navigate} />;
+    content = <Home player={player} navigate={navigate} entry={entry} />;
   } else if (location.pathname === '/sign-in') {
     content = (
       <SignIn
         runtime={runtime}
         search={location.search}
         navigate={navigate}
-        identities={identities}
+        identities={resolvedIdentities}
         onSignedIn={setPlayer}
       />
     );
@@ -274,14 +323,6 @@ export function App({
         navigate={navigate}
       />
     );
-  } else if (sessionMatch && player) {
-    content = (
-      <SessionPage
-        runtime={runtime}
-        sessionId={sessionMatch[1]}
-        navigate={navigate}
-      />
-    );
   } else if (/^\/campaigns\/[^/]+$/.test(location.pathname) && player) {
     content = (
       <CampaignCenterPage
@@ -304,8 +345,22 @@ export function App({
   return <Shell player={player} navigate={navigate}>{content}</Shell>;
 }
 
-function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Navigate }) {
+function Home({
+  player,
+  navigate,
+  entry,
+}: {
+  player: CurrentPlayer | null;
+  navigate: Navigate;
+  entry: AppEntry;
+}) {
   const [inviteCode, setInviteCode] = useState('');
+  const primaryTo =
+    entry.kind === 'seeded-session'
+      ? `/sessions/${entry.sessionId}`
+      : '/campaigns/new?step=basics';
+  const primaryLabel =
+    entry.kind === 'seeded-session' ? 'Открыть игровую сессию' : 'Создать кампанию';
 
   function openInvite(event: FormEvent) {
     event.preventDefault();
@@ -326,14 +381,18 @@ function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Na
           </p>
           <div className="actions">
             <AppLink
-              to="/campaigns/new?step=basics"
+              to={primaryTo}
               navigate={navigate}
               className="button primary"
             >
-              Создать кампанию
+              {primaryLabel}
             </AppLink>
             <span className="secondary-note">
-              {player ? `Вы вошли как ${player.displayName}` : 'Вход потребуется перед созданием'}
+              {player
+                ? `Вы вошли как ${player.displayName}`
+                : entry.kind === 'seeded-session'
+                  ? 'Вход потребуется перед продолжением'
+                  : 'Вход потребуется перед созданием'}
             </span>
           </div>
         </div>
@@ -341,28 +400,30 @@ function Home({ player, navigate }: { player: CurrentPlayer | null; navigate: Na
           <span className="moon" /><span className="tower" /><span className="path" />
         </div>
       </section>
-      <section className="join-strip" aria-label="Присоединение по приглашению">
-        <div>
-          <p className="eyebrow">Уже есть приглашение</p>
-          <h2>Присоединиться по коду</h2>
-          <p>Ссылка или короткий код сохранятся через mock-вход и вернутся к найденной кампании.</p>
-        </div>
-        <form className="join-code-form" onSubmit={openInvite}>
-          <label htmlFor="invite-code">Код приглашения</label>
-          <div className="join-code-row">
-            <input
-              id="invite-code"
-              value={inviteCode}
-              onChange={(event) => setInviteCode(event.target.value)}
-              placeholder="Q7K-4M2"
-              autoComplete="off"
-            />
-            <button className="button primary" type="submit" disabled={!inviteCode.trim()}>
-              Открыть приглашение
-            </button>
+      {entry.kind === 'create-campaign' && (
+        <section className="join-strip" aria-label="Присоединение по приглашению">
+          <div>
+            <p className="eyebrow">Уже есть приглашение</p>
+            <h2>Присоединиться по коду</h2>
+            <p>Ссылка или короткий код сохранятся через mock-вход и вернутся к найденной кампании.</p>
           </div>
-        </form>
-      </section>
+          <form className="join-code-form" onSubmit={openInvite}>
+            <label htmlFor="invite-code">Код приглашения</label>
+            <div className="join-code-row">
+              <input
+                id="invite-code"
+                value={inviteCode}
+                onChange={(event) => setInviteCode(event.target.value)}
+                placeholder="Q7K-4M2"
+                autoComplete="off"
+              />
+              <button className="button primary" type="submit" disabled={!inviteCode.trim()}>
+                Открыть приглашение
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
       <section className="feature-strip" aria-label="Возможности">
         <article><strong>Подтверждённая хроника</strong><span>Факты мира отдельно от черновиков</span></article>
         <article><strong>Одна кампания — одна команда</strong><span>Владелец остаётся полноценным игроком</span></article>
@@ -1664,16 +1725,42 @@ function LobbyPage({
   );
 }
 
-function SessionPage({
+const eventKindLabel: Record<GameEvent['type'], string> = {
+  narration: 'Повествование',
+  action: 'Действие',
+  speech: 'Речь',
+  state: 'Изменение состояния',
+};
+
+function SessionWorkspacePage({
   runtime,
+  repositories,
+  player,
   sessionId,
   navigate,
 }: {
   runtime: FrontendRuntime;
+  repositories: FrontendRepositories;
+  player: CurrentPlayer;
   sessionId: string;
   navigate: Navigate;
 }) {
   const [workspace, setWorkspace] = useState<SessionWorkspace | null>();
+  const [events, setEvents] = useState<GameEvent[]>([]);
+  const [streaming, setStreaming] = useState<NarrationProgress | null>(null);
+  const [intentText, setIntentText] = useState('');
+  const [commandId, setCommandId] = useState<string>(() => crypto.randomUUID());
+  const [commandState, setCommandState] = useState<
+    'draft' | 'submitting' | 'accepted' | 'rejected' | 'outcome-unknown'
+  >('draft');
+  const [repositoryReady, setRepositoryReady] = useState(false);
+  const [storageProblem, setStorageProblem] = useState(false);
+
+  async function refreshHistory() {
+    const page = await runtime.history.getEvents({ sessionId });
+    setEvents(page.events);
+    setStreaming(await runtime.session.getNarrationProgress(sessionId));
+  }
 
   useEffect(() => {
     let active = true;
@@ -1684,35 +1771,302 @@ function SessionPage({
     return () => { active = false; };
   }, [runtime, sessionId]);
 
+  useEffect(() => {
+    if (!workspace) return;
+    let active = true;
+    void Promise.all([
+      repositories.sessionIntentDrafts.load(player.playerId, sessionId),
+      repositories.pendingSessionCommands.load(player.playerId, sessionId),
+      runtime.history.getEvents({ sessionId }),
+      runtime.session.getNarrationProgress(sessionId),
+    ]).then(async ([draft, pending, history, progress]) => {
+      if (!active) return;
+      setEvents(history.events);
+      setStreaming(progress);
+      const restoredCommandId = pending?.commandId ?? draft?.commandId ?? crypto.randomUUID();
+      setCommandId(restoredCommandId);
+      setIntentText(draft?.text ?? '');
+      if (!draft) {
+        await repositories.sessionIntentDrafts.save(
+          createSessionIntentDraftRecord(player.playerId, sessionId, restoredCommandId, ''),
+        );
+      }
+      if (!pending) {
+        setRepositoryReady(true);
+        return;
+      }
+      setCommandState(pending.state);
+      setRepositoryReady(true);
+      const result = await runtime.session.lookupCommand(pending.commandId);
+      if (!active) return;
+      if (result.kind === 'confirmed') {
+        await Promise.all([
+          repositories.sessionIntentDrafts.remove(player.playerId, sessionId),
+          repositories.pendingSessionCommands.remove(player.playerId, sessionId),
+        ]);
+        setIntentText('');
+        setCommandId(crypto.randomUUID());
+        setCommandState('draft');
+        await refreshHistory();
+      } else if (result.kind === 'rejected') {
+        const nextCommandId = crypto.randomUUID();
+        await repositories.pendingSessionCommands.remove(player.playerId, sessionId);
+        await repositories.sessionIntentDrafts.save(
+          createSessionIntentDraftRecord(
+            player.playerId,
+            sessionId,
+            nextCommandId,
+            draft?.text ?? '',
+          ),
+        );
+        setCommandId(nextCommandId);
+        setCommandState('rejected');
+        await refreshHistory();
+      } else if (result.kind === 'accepted') {
+        setCommandState('accepted');
+        await repositories.pendingSessionCommands.save(
+          createPendingSessionCommand(player.playerId, sessionId, pending.commandId, 'accepted'),
+        );
+        await refreshHistory();
+      } else {
+        setCommandState('outcome-unknown');
+      }
+    }).catch(() => {
+      if (active) setStorageProblem(true);
+    }).finally(() => {
+      if (active) setRepositoryReady(true);
+    });
+    return () => { active = false; };
+  }, [player.playerId, repositories, runtime, sessionId, workspace]);
+
+  useLayoutEffect(() => {
+    if (!workspace || !repositoryReady) return;
+    const heading = document.querySelector<HTMLElement>('.session-history h1');
+    heading?.setAttribute('tabindex', '-1');
+    heading?.focus();
+  }, [repositoryReady, workspace]);
+
+  function updateIntent(text: string) {
+    setIntentText(text);
+    void repositories.sessionIntentDrafts
+      .save(createSessionIntentDraftRecord(player.playerId, sessionId, commandId, text))
+      .catch(() => setStorageProblem(true));
+    if (commandState === 'rejected') setCommandState('draft');
+  }
+
+  async function submitIntent() {
+    if (
+      storageProblem ||
+      commandState === 'submitting' ||
+      commandState === 'accepted' ||
+      commandState === 'outcome-unknown' ||
+      !intentText.trim()
+    ) return;
+
+    setCommandState('submitting');
+    try {
+      await repositories.pendingSessionCommands.save(
+        createPendingSessionCommand(player.playerId, sessionId, commandId, 'submitting'),
+      );
+    } catch {
+      setStorageProblem(true);
+      setCommandState('rejected');
+      return;
+    }
+
+    let result = await runtime.session.submitIntent({
+      commandId,
+      sessionId,
+      mode: 'action',
+      text: intentText,
+    });
+    if (result.kind === 'accepted') {
+      setCommandState('accepted');
+      try {
+        await repositories.pendingSessionCommands.save(
+          createPendingSessionCommand(player.playerId, sessionId, commandId, 'accepted'),
+        );
+      } catch {
+        setStorageProblem(true);
+      }
+      await refreshHistory();
+      const confirmedResult = await runtime.session.lookupCommand(commandId);
+      if (confirmedResult.kind === 'unknown') {
+        setCommandState('outcome-unknown');
+        return;
+      }
+      result = confirmedResult;
+    }
+    if (result.kind === 'confirmed') {
+      await Promise.all([
+        repositories.sessionIntentDrafts.remove(player.playerId, sessionId),
+        repositories.pendingSessionCommands.remove(player.playerId, sessionId),
+      ]);
+      setIntentText('');
+      setCommandId(crypto.randomUUID());
+      setCommandState('draft');
+      await refreshHistory();
+    } else if (result.kind === 'rejected') {
+      await repositories.pendingSessionCommands.remove(player.playerId, sessionId);
+      const nextCommandId = crypto.randomUUID();
+      setCommandState('rejected');
+      setCommandId(nextCommandId);
+      await repositories.sessionIntentDrafts.save(
+        createSessionIntentDraftRecord(player.playerId, sessionId, nextCommandId, intentText),
+      );
+      await refreshHistory();
+    }
+  }
+
   if (workspace === undefined) {
-    return <div className="boot-state" role="status">Открываем сессию…</div>;
+    return <div className="boot-state" role="status">Открываем игровую сессию…</div>;
   }
   if (workspace === null) {
     return (
-      <section className="page-card narrow">
-        <h1>Сессия недоступна</h1>
-        <AppLink to="/" navigate={navigate}>На главную</AppLink>
-      </section>
+      <div className="app-shell">
+        <section className="page-card narrow">
+          <h1>Сессия недоступна</h1>
+          <button className="button ghost" type="button" onClick={() => navigate('/')}>
+            На главную
+          </button>
+        </section>
+      </div>
     );
   }
+  if (!repositoryReady) {
+    return <div className="boot-state" role="status">Открываем игровую сессию…</div>;
+  }
+
+  const busy = commandState === 'submitting' || commandState === 'accepted' || commandState === 'outcome-unknown';
 
   return (
-    <section className="session-page">
-      <p className="eyebrow">Сессия активна</p>
-      <h1>{workspace.campaignName}</h1>
-      <p className="lead">
-        Подтверждённый старт открыл общую сессию. Рабочее пространство и история появятся в следующих
-        срезах.
-      </p>
-      <ul className="session-members" aria-label="Участники сессии">
-        {workspace.members.map((member) => (
-          <li key={member.playerId}>
-            <strong>{member.characterName ?? 'Без персонажа'}</strong>
-            <span>{member.displayName}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="muted">Идентификатор сессии: <code>{workspace.sessionId}</code></p>
-    </section>
+    <div className="session-shell">
+      <header className="session-header">
+        <div className="session-brand">
+          <span className="brand-mark" aria-hidden="true" />
+          <div>
+            <strong>DWEngine</strong>
+            <small>{workspace.campaignName}</small>
+          </div>
+        </div>
+        <div className="session-status" role="status">
+          <span className="connection"><span aria-hidden="true" />Сессия активна</span>
+          <span>Spotlight: {workspace.spotlightName}</span>
+        </div>
+        <div className="session-account">
+          {player.displayName} · {workspace.characterName}
+        </div>
+      </header>
+
+      <div className="session-workspace preset-history-center">
+        <main className="history-host">
+          <section className="session-history" aria-label="Игровая история">
+            <div className="history-heading">
+              <p className="eyebrow">Пресет · центральная история</p>
+              <h1>{workspace.sceneTitle}</h1>
+              <p className="lead">Подтверждённые события идут в причинном порядке. Streaming не является фактом.</p>
+            </div>
+            <div className="chronicle" aria-live="polite">
+              {events.length === 0 && !streaming && (
+                <p className="muted">Пока нет подтверждённых игровых событий. История появится здесь.</p>
+              )}
+              {events.map((event) => (
+                <article key={event.eventId} className={`history-event event-${event.type}`}>
+                  <div className="event-meta">
+                    <span>{event.actorName ?? eventKindLabel[event.type]}</span>
+                    <small>{eventKindLabel[event.type]} · поз. {event.position}</small>
+                  </div>
+                  <p>{event.text}</p>
+                </article>
+              ))}
+              {streaming && (
+                <aside className="streaming-block" aria-label="Неподтверждённый текст рассказчика">
+                  <strong>Рассказчик продолжает…</strong>
+                  <p>{streaming.text}</p>
+                  <small>Черновой текст ещё не является игровым событием и может измениться.</small>
+                </aside>
+              )}
+            </div>
+          </section>
+
+          <form
+            className="intent-composer"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitIntent();
+            }}
+          >
+            <div className="composer-mode" aria-label="Режим намерения">
+              <span className="mode-selected">Действие</span>
+            </div>
+            {storageProblem && (
+              <div className="command-state rejected" role="alert">
+                <strong>Локальное хранилище недоступно.</strong> Отправка намерения заблокирована.
+              </div>
+            )}
+            {commandState === 'submitting' && (
+              <div className="command-state pending" role="status">
+                Отправляем намерение…
+              </div>
+            )}
+            {commandState === 'accepted' && (
+              <div className="command-state accepted" role="status">
+                Команда принята. Ждём подтверждённое игровое событие…
+              </div>
+            )}
+            {commandState === 'rejected' && (
+              <div className="command-state rejected" role="alert">
+                <strong>Намерение отклонено.</strong> Черновик сохранён — исправьте и повторите вручную.
+              </div>
+            )}
+            {commandState === 'outcome-unknown' && (
+              <div className="command-state rejected" role="alert">
+                <strong>Исход команды пока неизвестен.</strong> Перезагрузите страницу, чтобы сверить подтверждение.
+              </div>
+            )}
+            <label>
+              <span>Что намерена сделать {workspace.characterName}?</span>
+              <textarea
+                rows={3}
+                value={intentText}
+                onChange={(event) => updateIntent(event.target.value)}
+                disabled={busy || storageProblem}
+              />
+            </label>
+            <div className="composer-actions">
+              <button
+                className="button primary"
+                type="submit"
+                disabled={busy || storageProblem || !intentText.trim()}
+              >
+                {commandState === 'submitting'
+                  ? 'Отправляем…'
+                  : commandState === 'accepted'
+                    ? 'Ожидаем подтверждение…'
+                    : 'Выразить намерение'}
+              </button>
+              <small>
+                {commandState === 'draft'
+                  ? 'Черновик сохраняется локально и не меняет историю'
+                  : 'История обновится только после подтверждённого события'}
+              </small>
+            </div>
+          </form>
+        </main>
+      </div>
+
+      <footer className="session-footer">
+        <nav aria-label="Панели сессии">
+          <button type="button" disabled>Персонаж</button>
+          <button type="button" disabled>Группа</button>
+          <button type="button" className="active" aria-current="true">Сцена</button>
+          <button type="button" disabled>Инвентарь</button>
+          <button type="button" disabled>Ходы</button>
+          <button type="button" disabled>Карта</button>
+          <button type="button" disabled>Журнал</button>
+        </nav>
+        <span>Минимальный пресет · панели появятся позже</span>
+      </footer>
+    </div>
   );
 }

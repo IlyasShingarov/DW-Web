@@ -7,6 +7,8 @@ import {
   createCharacterDraftRecord,
   createPendingCampaignCommand,
   createPendingCharacterCommand,
+  createPendingSessionCommand,
+  createSessionIntentDraftRecord,
   IndexedDbFrontendRepositories,
 } from './localRepositories';
 
@@ -76,6 +78,47 @@ describe('character draft repositories', () => {
     ).resolves.toBeNull();
     await expect(
       repositories.pendingCharacterCommands.load('player-invitee', 'campaign-1'),
+    ).resolves.toBeNull();
+    await repositories.deleteDatabase();
+  });
+});
+
+describe('session intent repositories', () => {
+  it('restores a versioned draft and keeps pending commands in a separate table', async () => {
+    const repositories = new IndexedDbFrontendRepositories(
+      `dw-frontend-${crypto.randomUUID()}`,
+    );
+    const draft = createSessionIntentDraftRecord(
+      'player-1',
+      'session-1',
+      'command-1',
+      'I search the room',
+    );
+
+    await repositories.sessionIntentDrafts.save(draft);
+    await repositories.pendingSessionCommands.save(
+      createPendingSessionCommand('player-1', 'session-1', 'command-1', 'submitting'),
+    );
+
+    await expect(
+      repositories.sessionIntentDrafts.load('player-1', 'session-1'),
+    ).resolves.toEqual(draft);
+    await expect(
+      repositories.pendingSessionCommands.load('player-1', 'session-1'),
+    ).resolves.toMatchObject({
+      commandId: 'command-1',
+      state: 'submitting',
+    });
+    await repositories.pendingSessionCommands.remove('player-1', 'session-1');
+    await expect(
+      repositories.pendingSessionCommands.load('player-1', 'session-1'),
+    ).resolves.toBeNull();
+    await expect(
+      repositories.sessionIntentDrafts.load('player-1', 'session-1'),
+    ).resolves.toEqual(draft);
+    await repositories.sessionIntentDrafts.remove('player-1', 'session-1');
+    await expect(
+      repositories.sessionIntentDrafts.load('player-1', 'session-1'),
     ).resolves.toBeNull();
     await repositories.deleteDatabase();
   });

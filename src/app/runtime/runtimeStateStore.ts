@@ -5,22 +5,32 @@ import type {
   CreateCampaignCommand,
   CreateCampaignResult,
   CurrentPlayer,
+  GameEvent,
   JoinCampaignCommand,
   JoinCampaignResult,
   MockPresenceConnection,
+  NarrationProgress,
   SetReadyCommand,
   SetReadyResult,
   StartSessionCommand,
   StartSessionResult,
+  SubmitSessionIntentCommand,
+  SubmitSessionIntentResult,
 } from './contracts';
 import type { CharacterDraft } from '../model/characterDraft';
 import type { InvitationSeed } from './scenarios';
 import Dexie, { type EntityTable } from 'dexie';
 
-export type SessionRecord = {
+export type RuntimeSession = {
   sessionId: string;
   campaignId: string;
+  ownerId: string;
+  memberIds: string[];
   startedAt: string;
+  sceneTitle: string;
+  capabilities?: {
+    canSubmitIntent: boolean;
+  };
 };
 
 export type RuntimeState = {
@@ -34,12 +44,14 @@ export type RuntimeState = {
   }>;
   readiness: Record<string, Record<string, boolean>>;
   presence: Record<string, Record<string, MockPresenceConnection>>;
-  sessions: Record<string, SessionRecord>;
+  sessions: Record<string, RuntimeSession>;
+  events: GameEvent[];
   commandResults: Record<string, CreateCampaignResult>;
   joinCommandResults: Record<string, JoinCampaignResult>;
   completeCharacterResults: Record<string, CompleteCharacterResult>;
   readyCommandResults: Record<string, SetReadyResult>;
   startSessionResults: Record<string, StartSessionResult>;
+  sessionCommandResults: Record<string, SubmitSessionIntentResult>;
   pendingCampaignCreations: Record<string, {
     command: CreateCampaignCommand;
     playerId: string;
@@ -60,6 +72,11 @@ export type RuntimeState = {
     command: StartSessionCommand;
     playerId: string;
   }>;
+  pendingSessionIntents: Record<string, {
+    command: SubmitSessionIntentCommand;
+    playerId: string;
+  }>;
+  narrationProgress: NarrationProgress | null;
   position: number;
 };
 
@@ -122,15 +139,19 @@ function normalizeRuntimeState(state: RuntimeState): RuntimeState {
     readiness: state.readiness ?? {},
     presence: state.presence ?? {},
     sessions: state.sessions ?? {},
+    events: state.events ?? [],
     joinCommandResults: state.joinCommandResults ?? {},
     completeCharacterResults: state.completeCharacterResults ?? {},
     readyCommandResults: state.readyCommandResults ?? {},
     startSessionResults: state.startSessionResults ?? {},
+    sessionCommandResults: state.sessionCommandResults ?? {},
     pendingCampaignCreations: state.pendingCampaignCreations ?? {},
     pendingJoins: state.pendingJoins ?? {},
     pendingCharacterCompletions: state.pendingCharacterCompletions ?? {},
     pendingReadyCommands: state.pendingReadyCommands ?? {},
     pendingStartSessions: state.pendingStartSessions ?? {},
+    pendingSessionIntents: state.pendingSessionIntents ?? {},
+    narrationProgress: state.narrationProgress ?? null,
   };
 }
 
@@ -139,10 +160,17 @@ export function createEmptyRuntimeState(initial: {
   invitations?: InvitationSeed[];
   readiness?: RuntimeState['readiness'];
   presence?: RuntimeState['presence'];
-  sessions?: RuntimeState['sessions'];
+  sessions?: RuntimeSession[];
+  events?: GameEvent[];
 } = {}): RuntimeState {
   const campaigns = initial.campaigns ?? [];
   const invitations = initial.invitations ?? [];
+  const sessions = initial.sessions ?? [];
+  const events = initial.events ?? [];
+  const maxPosition = events.reduce(
+    (max, event) => Math.max(max, Number(event.position) || 0),
+    0,
+  );
   return {
     currentPlayerId: null,
     players: {},
@@ -159,18 +187,24 @@ export function createEmptyRuntimeState(initial: {
     characterDrafts: {},
     readiness: initial.readiness ?? {},
     presence: initial.presence ?? {},
-    sessions: initial.sessions ?? {},
+    sessions: Object.fromEntries(
+      sessions.map((session) => [session.sessionId, session]),
+    ),
+    events: clone(events),
     commandResults: {},
     joinCommandResults: {},
     completeCharacterResults: {},
     readyCommandResults: {},
     startSessionResults: {},
+    sessionCommandResults: {},
     pendingCampaignCreations: {},
     pendingJoins: {},
     pendingCharacterCompletions: {},
     pendingReadyCommands: {},
     pendingStartSessions: {},
-    position: 0,
+    pendingSessionIntents: {},
+    narrationProgress: null,
+    position: maxPosition,
   };
 }
 

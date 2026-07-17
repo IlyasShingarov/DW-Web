@@ -218,17 +218,66 @@ export type StartSessionResult =
       problem: FrontendProblem;
     };
 
+export type GameEvent = {
+  eventId: string;
+  position: string;
+  type: 'narration' | 'action' | 'speech' | 'state';
+  occurredAt: string;
+  campaignId: string;
+  sessionId: string;
+  commandId?: string;
+  actorName?: string;
+  text: string;
+};
+
+export type NarrationProgress = {
+  sessionId: string;
+  text: string;
+};
+
 export type SessionWorkspace = {
   sessionId: string;
   campaignId: string;
   campaignName: string;
+  sceneTitle: string;
+  characterName: string;
+  playerDisplayName: string;
+  spotlightName: string;
   phase: 'active';
+  presetId: 'history-center';
+  capabilities: {
+    canSubmitIntent: boolean;
+  };
   members: Array<{
     playerId: string;
     displayName: string;
     characterName?: string;
   }>;
 };
+
+export type SubmitSessionIntentCommand = {
+  commandId: string;
+  sessionId: string;
+  mode: 'action';
+  text: string;
+};
+
+export type SubmitSessionIntentResult =
+  | {
+      kind: 'accepted';
+      commandId: string;
+    }
+  | {
+      kind: 'confirmed';
+      commandId: string;
+      eventIds: string[];
+      position: string;
+    }
+  | {
+      kind: 'rejected';
+      commandId: string;
+      problem: FrontendProblem;
+    };
 
 export type ConfirmedCharacter = {
   name: string;
@@ -324,6 +373,13 @@ export interface LobbyPort {
 
 export interface SessionPort {
   getWorkspace(sessionId: string): Promise<SessionWorkspace>;
+  submitIntent(command: SubmitSessionIntentCommand): Promise<SubmitSessionIntentResult>;
+  lookupCommand(commandId: string): Promise<SubmitSessionIntentResult | { kind: 'unknown' }>;
+  getNarrationProgress(sessionId: string): Promise<NarrationProgress | null>;
+}
+
+export interface HistoryPort {
+  getEvents(input: { sessionId: string }): Promise<{ events: GameEvent[] }>;
 }
 
 export interface NavigationPort {
@@ -344,5 +400,6 @@ export type FrontendRuntime = {
   character: CharacterPort;
   lobby: LobbyPort;
   session: SessionPort;
+  history: HistoryPort;
   navigation: NavigationPort;
 };

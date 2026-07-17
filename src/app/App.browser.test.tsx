@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from './App';
 import { MemoryFrontendRepositories } from './repositories/localRepositories';
 import { MemoryRuntimeStateStore } from './runtime/runtimeStateStore';
-import { JOIN_INVITE_IDS, joinByInvitationScenario, newOwnerScenario } from './runtime/scenarios';
+import {
+  JOIN_INVITE_IDS,
+  firstConfirmedEventScenario,
+  joinByInvitationScenario,
+  newOwnerScenario,
+  SEEDED_IDS,
+} from './runtime/scenarios';
 import { createStatefulMockRuntime } from './runtime/statefulMockRuntime';
 import type { FrontendRuntime } from './runtime/contracts';
 import { createScenarioHarness, type ScenarioHarness } from '../test/scenarioHarness';
@@ -161,5 +167,41 @@ describe('production shell browser component', () => {
     await expect.element(page.getByLabelText('Имя персонажа')).toBeVisible();
     await expectNoAxeViolations({ skipColorContrast: true });
     await expect.element(page.getByRole('main')).toMatchScreenshot('character-creation');
+  });
+
+  it('keeps the seeded session and confirmed intent accessible', async () => {
+    const harness: ScenarioHarness = createScenarioHarness({
+      manifest: firstConfirmedEventScenario(),
+      runId: crypto.randomUUID(),
+      store: new MemoryRuntimeStateStore(),
+    });
+    root.render(
+      <App
+        runtime={harness.runtime}
+        repositories={new MemoryFrontendRepositories()}
+        entry={{
+          kind: 'seeded-session',
+          identityId: 'session-player',
+          sessionId: SEEDED_IDS.sessionId,
+        }}
+      />,
+    );
+    await userEvent.click(page.getByRole('link', { name: 'Открыть игровую сессию' }));
+    await userEvent.click(page.getByRole('button', { name: 'Войти как Алексей' }));
+    await expect.element(page.getByRole('heading', { name: 'Печать под мостовой' })).toBeVisible();
+    await expectNoAxeViolations();
+
+    await userEvent.fill(
+      page.getByLabelText(/Что намерена сделать Эйра/),
+      'Я осторожно поворачиваю ключ, удерживая вторую руку на руне.',
+    );
+    await userEvent.click(page.getByRole('button', { name: 'Выразить намерение' }));
+    await harness.control.runUntilIdle();
+
+    await expect.element(page.getByText(/Камень тихо отвечает/)).toBeVisible();
+    await expectNoAxeViolations();
+    await expect.element(page.getByLabelText('Игровая история')).toMatchScreenshot(
+      'session-first-event-confirmed',
+    );
   });
 });
