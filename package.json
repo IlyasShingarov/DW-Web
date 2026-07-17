@@ -18,7 +18,8 @@
     "test:journey": "playwright test --project=chromium",
     "test:journey:main": "playwright test --project=chromium --project=firefox --project=webkit",
     "check:bundle": "node scripts/check-bundle-budget.mjs",
-    "test:all": "npm run typecheck && npm test && npm run test:browser && npm run build && npm run check:bundle && npm run test:journey:main",
+    "check:formative-workspace": "node scripts/check-formative-workspace-artifacts.mjs",
+    "test:all": "npm run typecheck && npm test && npm run test:browser && npm run build && npm run check:bundle && npm run check:formative-workspace && npm run test:journey:main",
     "build": "tsc -b && vite build"
   },
   "dependencies": {
