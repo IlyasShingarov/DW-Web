@@ -44,6 +44,16 @@ import {
   createSessionIntentDraftRecord,
   type FrontendRepositories,
 } from './repositories/localRepositories';
+import {
+  PANEL_LABELS,
+  PANEL_ORDER,
+  createInitialPanelLayout,
+  panelShortcutId,
+  type PanelId,
+  type PanelLayoutState,
+} from './workspace/panelLayout';
+import { WorkspaceLayoutAdapter } from './workspace/WorkspaceLayoutAdapter';
+import { SceneInspector } from './workspace/SceneInspector';
 
 export type MockIdentityOption = {
   identityId: string;
@@ -1755,12 +1765,32 @@ function SessionWorkspacePage({
   >('draft');
   const [repositoryReady, setRepositoryReady] = useState(false);
   const [storageProblem, setStorageProblem] = useState(false);
+  const [layout, setLayout] = useState<PanelLayoutState>(() =>
+    createInitialPanelLayout(),
+  );
+  const layoutAdapterRef = useRef(new WorkspaceLayoutAdapter(createInitialPanelLayout()));
+  const launcherButtonRefs = useRef<Partial<Record<PanelId, HTMLButtonElement | null>>>({});
+  const inspectorRef = useRef<HTMLElement | null>(null);
+  const lastLauncherRef = useRef<HTMLButtonElement | null>(null);
+  const didAutoOpenScene = useRef(false);
 
   async function refreshHistory() {
     const page = await runtime.history.getEvents({ sessionId });
     setEvents(page.events);
     setStreaming(await runtime.session.getNarrationProgress(sessionId));
   }
+
+  useEffect(() => {
+    const adapter = layoutAdapterRef.current;
+    setLayout(adapter.getState());
+    return adapter.subscribe(setLayout);
+  }, []);
+
+  useEffect(() => {
+    if (!workspace || !repositoryReady || didAutoOpenScene.current) return;
+    didAutoOpenScene.current = true;
+    layoutAdapterRef.current.openOrFocus('scene');
+  }, [repositoryReady, workspace]);
 
   useEffect(() => {
     let active = true;
@@ -1845,6 +1875,50 @@ function SessionWorkspacePage({
     heading?.setAttribute('tabindex', '-1');
     heading?.focus();
   }, [repositoryReady, workspace]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const target = event.target as HTMLElement | null;
+      if (target?.matches('input, textarea, [contenteditable="true"]')) return;
+      if (event.altKey) {
+        const panelId = panelShortcutId(event.key);
+        if (panelId === 'scene') {
+          event.preventDefault();
+          openSceneFromLauncher(launcherButtonRefs.current.scene ?? null);
+        }
+        return;
+      }
+      if (event.key === 'Escape' && layout.activePanelId === 'scene') {
+        event.preventDefault();
+        layoutAdapterRef.current.setPlacement('docked');
+        lastLauncherRef.current?.focus();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [layout.activePanelId]);
+
+  function openSceneFromLauncher(button: HTMLButtonElement | null) {
+    lastLauncherRef.current = button;
+    layoutAdapterRef.current.openOrFocus('scene');
+    queueMicrotask(() => {
+      inspectorRef.current
+        ?.querySelector<HTMLElement>('.expanded-panel, .compact-panel')
+        ?.focus();
+    });
+  }
+
+  function goToSceneHistoryAnchor() {
+    if (!workspace) return;
+    const eventId = workspace.scene.historyAnchorEventId;
+    const article = document.querySelector<HTMLElement>(
+      `[data-event-id="${CSS.escape(eventId)}"]`,
+    );
+    if (!article) return;
+    article.setAttribute('tabindex', '-1');
+    article.scrollIntoView?.({ block: 'center' });
+    article.focus();
+  }
 
   function updateIntent(text: string) {
     setIntentText(text);
@@ -1938,6 +2012,7 @@ function SessionWorkspacePage({
   }
 
   const busy = commandState === 'submitting' || commandState === 'accepted' || commandState === 'outcome-unknown';
+  const sceneOpen = layout.openPanels.includes('scene');
 
   return (
     <div className="session-shell">
@@ -1958,7 +2033,7 @@ function SessionWorkspacePage({
         </div>
       </header>
 
-      <div className="session-workspace preset-history-center">
+      <div className="session-workspace preset-history-center has-inspector">
         <main className="history-host">
           <section className="session-history" aria-label="Игровая история">
             <div className="history-heading">
@@ -1971,7 +2046,11 @@ function SessionWorkspacePage({
                 <p className="muted">Пока нет подтверждённых игровых событий. История появится здесь.</p>
               )}
               {events.map((event) => (
-                <article key={event.eventId} className={`history-event event-${event.type}`}>
+                <article
+                  key={event.eventId}
+                  data-event-id={event.eventId}
+                  className={`history-event event-${event.type}`}
+                >
                   <div className="event-meta">
                     <span>{event.actorName ?? eventKindLabel[event.type]}</span>
                     <small>{eventKindLabel[event.type]} · поз. {event.position}</small>
@@ -2053,19 +2132,47 @@ function SessionWorkspacePage({
             </div>
           </form>
         </main>
+
+        {sceneOpen && (
+          <SceneInspector
+            scene={workspace.scene}
+            expanded={layout.expanded}
+            placement={layout.placement}
+            panelRef={inspectorRef}
+            onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
+            onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
+            onGoToHistory={goToSceneHistoryAnchor}
+          />
+        )}
       </div>
 
       <footer className="session-footer">
         <nav aria-label="Панели сессии">
-          <button type="button" disabled>Персонаж</button>
-          <button type="button" disabled>Группа</button>
-          <button type="button" className="active" aria-current="true">Сцена</button>
-          <button type="button" disabled>Инвентарь</button>
-          <button type="button" disabled>Ходы</button>
-          <button type="button" disabled>Карта</button>
-          <button type="button" disabled>Журнал</button>
+          {PANEL_ORDER.map((panelId) => {
+            const enabled = panelId === 'scene';
+            const isActive = layout.activePanelId === panelId && sceneOpen;
+            return (
+              <button
+                key={panelId}
+                type="button"
+                ref={(node) => {
+                  launcherButtonRefs.current[panelId] = node;
+                }}
+                className={isActive ? 'active' : undefined}
+                aria-current={isActive ? 'true' : undefined}
+                disabled={!enabled}
+                onClick={(event) => {
+                  if (panelId === 'scene') {
+                    openSceneFromLauncher(event.currentTarget);
+                  }
+                }}
+              >
+                {PANEL_LABELS[panelId]}
+              </button>
+            );
+          })}
         </nav>
-        <span>Минимальный пресет · панели появятся позже</span>
+        <span>Панели · Alt+3 открывает Сцену · Esc возвращает фокус к кнопке Сцена</span>
       </footer>
     </div>
   );

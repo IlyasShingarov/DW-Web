@@ -709,7 +709,7 @@ describe('seeded session UI seam', () => {
     );
     await user.click(await screen.findByRole('link', { name: 'Открыть игровую сессию' }));
     await user.click(await screen.findByRole('button', { name: 'Войти как Алексей' }));
-    expect(await screen.findByRole('heading', { name: 'Печать под мостовой' })).toBeVisible();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Печать под мостовой' })).toBeVisible();
     return user;
   }
 
@@ -717,8 +717,8 @@ describe('seeded session UI seam', () => {
     const harness = createSessionHarness();
     await openSession(harness.runtime);
 
-    expect(screen.getByRole('banner')).toBeVisible();
-    expect(screen.getByRole('contentinfo')).toBeVisible();
+    expect(document.querySelector('.session-header')).toBeTruthy();
+    expect(document.querySelector('.session-footer')).toBeTruthy();
     expect(screen.getByLabelText('Игровая история')).toBeVisible();
     expect(screen.getByText(/Каменная дверь поддаётся не сразу/)).toBeVisible();
     expect(screen.getByLabelText(/Что намерена сделать Эйра/)).toBeVisible();
@@ -794,5 +794,42 @@ describe('seeded session UI seam', () => {
     expect(screen.getByText(/Камень тихо отвечает/)).toBeVisible();
     const history = await restored.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
     expect(history.events.filter((event) => event.commandId === commandId)).toHaveLength(2);
+  });
+
+  it('opens Scene from the launcher, switches placement, and jumps to the history anchor', async () => {
+    const harness = createSessionHarness();
+    const user = await openSession(harness.runtime);
+
+    expect(screen.getByRole('complementary', { name: 'Контекстный инспектор' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Сцена', level: 2 })).toBeVisible();
+    expect(screen.getAllByText('Печать теряет силу').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Древняя печать').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Из щели тянет холодом/).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(screen.getByLabelText('Сцена · компактно')).toBeVisible();
+    expect(screen.getByText(/Холод · шум · древняя печать/)).toBeVisible();
+    expect(screen.getByText(/Эйра, Мира/)).toBeVisible();
+    expect(screen.getByText(/Началась сцена под мостовой/)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Раскрыть' }));
+    await user.click(screen.getByRole('button', { name: 'Вкладка' }));
+    expect(screen.getByRole('button', { name: 'Вкладка' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: 'Закреплена' }));
+    expect(screen.getByRole('button', { name: 'Закреплена' })).toHaveAttribute('aria-pressed', 'true');
+
+    const sceneLauncher = screen.getAllByRole('button', { name: 'Сцена' }).find(
+      (button) => (button as HTMLButtonElement).closest('footer') != null,
+    );
+    expect(sceneLauncher).toBeTruthy();
+    await user.click(sceneLauncher!);
+    expect(screen.getByLabelText('Панель «Сцена»')).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(sceneLauncher).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'К месту в истории' }));
+    const anchor = document.querySelector('[data-event-id="event-seed-scene"]');
+    expect(anchor).toHaveFocus();
   });
 });

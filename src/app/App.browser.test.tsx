@@ -188,7 +188,7 @@ describe('production shell browser component', () => {
     );
     await userEvent.click(page.getByRole('link', { name: 'Открыть игровую сессию' }));
     await userEvent.click(page.getByRole('button', { name: 'Войти как Алексей' }));
-    await expect.element(page.getByRole('heading', { name: 'Печать под мостовой' })).toBeVisible();
+    await expect.element(page.getByRole('heading', { level: 1, name: 'Печать под мостовой' })).toBeVisible();
     await expectNoAxeViolations();
 
     await userEvent.fill(
@@ -203,5 +203,43 @@ describe('production shell browser component', () => {
     await expect.element(page.getByLabelText('Игровая история')).toMatchScreenshot(
       'session-first-event-confirmed',
     );
+  });
+
+  it('uses the layout adapter to open Scene and return focus without campaign mutation', async () => {
+    const harness: ScenarioHarness = createScenarioHarness({
+      manifest: firstConfirmedEventScenario(),
+      runId: crypto.randomUUID(),
+      store: new MemoryRuntimeStateStore(),
+    });
+    root.render(
+      <App
+        runtime={harness.runtime}
+        repositories={new MemoryFrontendRepositories()}
+        entry={{
+          kind: 'seeded-session',
+          identityId: 'session-player',
+          sessionId: SEEDED_IDS.sessionId,
+        }}
+      />,
+    );
+    await userEvent.click(page.getByRole('link', { name: 'Открыть игровую сессию' }));
+    await userEvent.click(page.getByRole('button', { name: 'Войти как Алексей' }));
+    await expect.element(page.getByRole('complementary', { name: 'Контекстный инспектор' })).toBeVisible();
+
+    const before = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    await userEvent.click(page.getByRole('button', { name: 'Вкладка' }));
+    await userEvent.click(page.getByRole('contentinfo').getByRole('button', { name: 'Сцена' }));
+    await expect.element(page.getByLabelText('Панель «Сцена»')).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByRole('contentinfo').getByRole('button', { name: 'Сцена' })).toHaveFocus();
+
+    await userEvent.click(page.getByRole('button', { name: 'К месту в истории' }));
+    const anchor = container.querySelector('[data-event-id="event-seed-scene"]');
+    expect(document.activeElement).toBe(anchor);
+
+    const after = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    expect(after.scene).toEqual(before.scene);
+    expect(after.campaignId).toBe(before.campaignId);
+    await expectNoAxeViolations();
   });
 });

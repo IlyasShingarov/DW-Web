@@ -1,4 +1,5 @@
 import type { CampaignCenter, GameEvent } from './contracts';
+import { aqueductSceneView } from './sceneView';
 
 export type InvitationSeed = {
   inviteRef: string;
@@ -15,6 +16,7 @@ export type SeededSession = {
   memberIds: string[];
   startedAt: string;
   sceneTitle: string;
+  scene?: import('./contracts').SceneView;
   capabilities?: {
     canSubmitIntent: boolean;
   };
@@ -446,6 +448,7 @@ export function firstConfirmedEventScenario(
     memberIds: ['player-session'],
     startedAt: '2026-07-16T21:00:00.000Z',
     sceneTitle: 'Печать под мостовой',
+    scene: aqueductSceneView('event-seed-scene'),
   };
 
   const events: GameEvent[] = [

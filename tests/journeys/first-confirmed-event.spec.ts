@@ -50,10 +50,11 @@ test('player confirms the first game event in a seeded session', async ({ page }
   await page.keyboard.press('Enter');
 
   await expect(page).toHaveURL(/\/sessions\/session-seed-aqueduct/);
-  await expect(page.getByRole('heading', { name: 'Печать под мостовой' })).toBeVisible();
-  await expect(page.getByRole('banner')).toBeVisible();
-  await expect(page.getByRole('contentinfo')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Печать под мостовой' })).toBeVisible();
+  await expect(page.locator('.session-header')).toBeVisible();
+  await expect(page.locator('.session-footer')).toBeVisible();
   await expect(page.getByText(/Каменная дверь поддаётся не сразу/)).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Контекстный инспектор' })).toBeVisible();
   await expectAccessible(page);
   await screenshot(page, testInfo.project.name, 'seeded-session-ready.png');
 

@@ -294,6 +294,16 @@ describe('FrontendRuntime adapter contract', () => {
     const before = await runtime.history.getEvents({ sessionId: SEEDED_IDS.sessionId });
     expect(before.events).toHaveLength(2);
 
+    await expect(runtime.session.getWorkspace(SEEDED_IDS.sessionId)).resolves.toMatchObject({
+      sceneTitle: 'Печать под мостовой',
+      scene: {
+        title: 'Печать под мостовой',
+        historyAnchorEventId: 'event-seed-scene',
+        compactSignal: 'Холод · шум · древняя печать',
+        threats: [{ name: 'Печать теряет силу' }],
+      },
+    });
+
     const command: SubmitSessionIntentCommand = {
       commandId: 'intent-stable',
       sessionId: SEEDED_IDS.sessionId,

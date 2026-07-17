@@ -10,6 +10,7 @@ import type {
   JoinCampaignResult,
   MockPresenceConnection,
   NarrationProgress,
+  SceneView,
   SetReadyCommand,
   SetReadyResult,
   StartSessionCommand,
@@ -28,6 +29,7 @@ export type RuntimeSession = {
   memberIds: string[];
   startedAt: string;
   sceneTitle: string;
+  scene?: SceneView;
   capabilities?: {
     canSubmitIntent: boolean;
   };

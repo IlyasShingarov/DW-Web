@@ -33,6 +33,7 @@ import {
 } from './runtimeStateStore';
 import { buildLobbyView } from './lobbyLogic';
 import type { InvitationSeed, ScenarioManifest } from './scenarios';
+import { aqueductSceneView, sceneViewFromTitle } from './sceneView';
 
 export type RuntimeOptions = {
   manifest: ScenarioManifest;
@@ -666,6 +667,7 @@ export function createStatefulMockRuntime({
             .replace(/[^a-z0-9-]+/g, '-')
             .replace(/^-|-$/g, '');
           const sceneTitle = campaign.initialSituation;
+          const sceneEventId = `event-session-started-${confirmationState.position}`;
           campaign.phase = 'active';
           campaign.activeSessionId = sessionId;
           confirmationState.sessions[sessionId] = {
@@ -675,8 +677,15 @@ export function createStatefulMockRuntime({
             memberIds: campaign.memberIds,
             startedAt: manifest.virtualTime.startsAt,
             sceneTitle,
+            scene: sceneViewFromTitle(
+              sceneTitle,
+              sceneEventId,
+              campaign.memberIds.map((memberId) => ({
+                displayName: confirmationState.players[memberId]?.displayName ?? 'Игрок',
+                characterName: campaign.characterProgress[memberId]?.character?.name,
+              })),
+            ),
           };
-          const sceneEventId = `event-session-started-${confirmationState.position}`;
           confirmationState.events.push({
             eventId: sceneEventId,
             position: String(confirmationState.position),
@@ -1382,11 +1391,32 @@ export function createStatefulMockRuntime({
         touchPresence(state, campaign.campaignId, player.playerId);
         await store.save(namespace, state);
         const characterName = actorNameFor(state, campaign.campaignId, player.playerId);
+        const scene =
+          session.scene ??
+          (session.sceneTitle === 'Печать под мостовой'
+            ? aqueductSceneView(
+                state.events.find(
+                  (event) =>
+                    event.sessionId === sessionId && event.type === 'state',
+                )?.eventId ?? 'event-seed-scene',
+              )
+            : sceneViewFromTitle(
+                session.sceneTitle,
+                state.events.find(
+                  (event) =>
+                    event.sessionId === sessionId && event.type === 'state',
+                )?.eventId ?? `event-session-${sessionId}`,
+                session.memberIds.map((memberId) => ({
+                  displayName: state.players[memberId]?.displayName ?? 'Игрок',
+                  characterName: campaign.characterProgress[memberId]?.character?.name,
+                })),
+              ));
         return {
           sessionId,
           campaignId: campaign.campaignId,
           campaignName: campaign.name,
           sceneTitle: session.sceneTitle,
+          scene,
           characterName,
           playerDisplayName: player.displayName,
           spotlightName: characterName,

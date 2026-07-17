@@ -81,8 +81,8 @@ test('owner and invitee mark ready and enter one shared session', async ({ brows
 
   await expect(owner.getByText(/Сессия активна/)).toBeVisible();
   await expect(invitee.getByText(/Сессия активна/)).toBeVisible();
-  await expect(owner.getByText('Мира')).toBeVisible();
-  await expect(invitee.getByText('Эйра')).toBeVisible();
+  await expect(owner.locator('.session-account')).toContainText('Мира');
+  await expect(invitee.locator('.session-account')).toContainText('Эйра');
   await expectAccessible(owner);
   await expectAccessible(invitee);
   if (testInfo.project.name === 'chromium') {

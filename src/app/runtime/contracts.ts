@@ -235,11 +235,23 @@ export type NarrationProgress = {
   text: string;
 };
 
+export type SceneView = {
+  title: string;
+  description: string;
+  participants: Array<{ name: string; role?: string }>;
+  threats: Array<{ name: string; signal: string }>;
+  objects: Array<{ name: string; detail?: string }>;
+  confirmedFacts: string[];
+  compactSignal: string;
+  historyAnchorEventId: string;
+};
+
 export type SessionWorkspace = {
   sessionId: string;
   campaignId: string;
   campaignName: string;
   sceneTitle: string;
+  scene: SceneView;
   characterName: string;
   playerDisplayName: string;
   spotlightName: string;
