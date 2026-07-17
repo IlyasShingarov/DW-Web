@@ -15,6 +15,10 @@ import type {
   RuntimeTraceEntry,
   SaveCharacterDraftCommand,
   SaveCharacterDraftResult,
+  SetReadyCommand,
+  SetReadyResult,
+  StartSessionCommand,
+  StartSessionResult,
 } from './contracts';
 import {
   characterDraftKey,
@@ -24,6 +28,7 @@ import {
   type RuntimeState,
   type RuntimeStateStore,
 } from './runtimeStateStore';
+import { buildLobbyView } from './lobbyLogic';
 import type { InvitationSeed, ScenarioManifest } from './scenarios';
 
 export type RuntimeOptions = {
@@ -53,8 +58,14 @@ function validateManifest(manifest: ScenarioManifest): void {
     if (!manifest.expectedCommands.includes('createCampaign')) {
       throw new Error('Scenario must declare the createCampaign command');
     }
-  } else if (!manifest.expectedCommands.includes('joinCampaign')) {
-    throw new Error('Scenario must declare the joinCampaign command');
+  } else if (manifest.scenarioId === 'join-by-invitation') {
+    if (!manifest.expectedCommands.includes('joinCampaign')) {
+      throw new Error('Scenario must declare the joinCampaign command');
+    }
+  } else if (manifest.scenarioId === 'two-actor-lobby') {
+    if (!manifest.expectedCommands.includes('startSession')) {
+      throw new Error('Scenario must declare the startSession command');
+    }
   }
   if (new Set(manifest.identities.map(({ identityId }) => identityId)).size !== manifest.identities.length) {
     throw new Error('Scenario identity ids must be unique');
@@ -113,10 +124,12 @@ function projectCampaignCenter(
   playerId: string,
 ) {
   const progress = campaign.characterProgress[playerId];
+  const hasCharacter = Boolean(progress?.hasCharacter);
   return {
     campaignId: campaign.campaignId,
     name: campaign.name,
     phase: campaign.phase,
+    activeSessionId: campaign.activeSessionId,
     ownerId: campaign.ownerId,
     ownerDisplayName: campaign.ownerDisplayName,
     memberIds: campaign.memberIds,
@@ -128,10 +141,32 @@ function projectCampaignCenter(
     invitations: campaign.invitations,
     characterProgress: campaign.characterProgress,
     capabilities: {
-      canCreateCharacter: !progress?.hasCharacter,
+      canCreateCharacter: !hasCharacter,
       canManageInvitations: campaign.ownerId === playerId,
+      canOpenLobby: hasCharacter && campaign.phase === 'preparation',
     },
   };
+}
+
+const SESSION_PLAYER_KEY = 'dw-current-player-id';
+
+function readSessionPlayerId(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.sessionStorage.getItem(SESSION_PLAYER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionPlayerId(playerId: string | null): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (playerId) window.sessionStorage.setItem(SESSION_PLAYER_KEY, playerId);
+    else window.sessionStorage.removeItem(SESSION_PLAYER_KEY);
+  } catch {
+    // jsdom / private mode may reject storage; identity still lives in runtime state.
+  }
 }
 
 export function createStatefulMockRuntime({
@@ -148,6 +183,11 @@ export function createStatefulMockRuntime({
   const pendingJoinConfirmations = new Map<string, Promise<JoinCampaignResult>>();
   const pendingCompleteCommands = new Map<string, Promise<CompleteCharacterResult>>();
   const pendingCompleteConfirmations = new Map<string, Promise<CompleteCharacterResult>>();
+  const pendingReadyCommands = new Map<string, Promise<SetReadyResult>>();
+  const pendingReadyConfirmations = new Map<string, Promise<SetReadyResult>>();
+  const pendingStartCommands = new Map<string, Promise<StartSessionResult>>();
+  const pendingStartConfirmations = new Map<string, Promise<StartSessionResult>>();
+  let viewerPlayerId: string | null = null;
   const runtimeExecution: RuntimeExecution = execution ?? {
     schedule: (task) => queueMicrotask(() => void task()),
     record: () => undefined,
@@ -160,7 +200,27 @@ export function createStatefulMockRuntime({
   async function readState(): Promise<RuntimeState> {
     const loaded = await store.load(namespace);
     if (loaded) return normalizeRuntimeState(loaded);
-    return createEmptyRuntimeState(manifest.initialState);
+    const initial = manifest.initialState as {
+      campaigns?: RuntimeState['campaigns'][string][];
+      invitations?: InvitationSeed[];
+      readiness?: RuntimeState['readiness'];
+      presence?: RuntimeState['presence'];
+      sessions?: RuntimeState['sessions'];
+    };
+    const state = createEmptyRuntimeState({
+      campaigns: Array.isArray(initial.campaigns) ? initial.campaigns : [],
+      invitations: Array.isArray(initial.invitations) ? initial.invitations : [],
+      readiness: initial.readiness,
+      presence: initial.presence,
+      sessions: initial.sessions,
+    });
+    for (const identity of manifest.identities) {
+      state.players[identity.playerId] = {
+        playerId: identity.playerId,
+        displayName: identity.displayName,
+      };
+    }
+    return state;
   }
 
   function normalizeRuntimeState(state: RuntimeState): RuntimeState {
@@ -170,21 +230,42 @@ export function createStatefulMockRuntime({
       campaigns: state.campaigns,
       invitations: state.invitations || {},
       characterDrafts: state.characterDrafts || {},
+      readiness: state.readiness || {},
+      presence: state.presence || {},
+      sessions: state.sessions || {},
       commandResults: state.commandResults,
       joinCommandResults: state.joinCommandResults || {},
       completeCharacterResults: state.completeCharacterResults || {},
+      readyCommandResults: state.readyCommandResults || {},
+      startSessionResults: state.startSessionResults || {},
       pendingCampaignCreations: state.pendingCampaignCreations || {},
       pendingJoins: state.pendingJoins || {},
       pendingCharacterCompletions: state.pendingCharacterCompletions || {},
+      pendingReadyCommands: state.pendingReadyCommands || {},
+      pendingStartSessions: state.pendingStartSessions || {},
       position: state.position,
     };
   }
 
   async function currentPlayer(state?: RuntimeState) {
     const resolvedState = state ?? (await readState());
-    return resolvedState.currentPlayerId
-      ? resolvedState.players[resolvedState.currentPlayerId] ?? null
-      : null;
+    const sessionPlayerId = readSessionPlayerId();
+    if (sessionPlayerId) {
+      viewerPlayerId = sessionPlayerId;
+    }
+    // In the browser, identity is tab-scoped via sessionStorage. In node contract
+    // tests without window, fall back to the durable currentPlayerId.
+    const playerId = sessionPlayerId
+      ?? viewerPlayerId
+      ?? (typeof window === 'undefined' ? resolvedState.currentPlayerId : null);
+    return playerId ? resolvedState.players[playerId] ?? null : null;
+  }
+
+  function touchPresence(state: RuntimeState, campaignId: string, playerId: string) {
+    state.presence[campaignId] = {
+      ...(state.presence[campaignId] ?? {}),
+      [playerId]: 'online',
+    };
   }
 
   function scheduleCampaignConfirmation(
@@ -234,6 +315,7 @@ export function createStatefulMockRuntime({
           capabilities: {
             canCreateCharacter: true,
             canManageInvitations: true,
+            canOpenLobby: false,
           },
         };
         const invitation: InvitationSeed = {
@@ -395,6 +477,10 @@ export function createStatefulMockRuntime({
             character: confirmedDraft,
           },
         };
+        confirmationState.readiness[command.campaignId] = {
+          ...(confirmationState.readiness[command.campaignId] ?? {}),
+          [playerId]: false,
+        };
         const draftKey = characterDraftKey(command.campaignId, playerId);
         confirmationState.characterDrafts[draftKey] = {
           draft: confirmedDraft,
@@ -425,6 +511,167 @@ export function createStatefulMockRuntime({
     return confirmation;
   }
 
+  function scheduleReadyConfirmation(
+    command: SetReadyCommand,
+    playerId: string,
+  ): Promise<SetReadyResult> {
+    let resolveConfirmation!: (result: SetReadyResult) => void;
+    const confirmation = new Promise<SetReadyResult>((resolve) => {
+      resolveConfirmation = resolve;
+    });
+    pendingReadyConfirmations.set(command.commandId, confirmation);
+    runtimeExecution.schedule(async () => {
+      const confirmationState = await readState();
+      let finalResult: SetReadyResult;
+      const campaign = confirmationState.campaigns[command.campaignId];
+      const progress = campaign?.characterProgress[playerId];
+      if (!campaign || !campaign.memberIds.includes(playerId)) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'lobby.campaign-unavailable',
+            category: 'notFound',
+            retry: 'never',
+          },
+        };
+      } else if (campaign.phase !== 'preparation') {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'lobby.session-already-active',
+            category: 'conflict',
+            retry: 'never',
+          },
+        };
+      } else if (!progress?.hasCharacter) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'lobby.character-required',
+            category: 'conflict',
+            retry: 'never',
+          },
+        };
+      } else {
+        confirmationState.readiness[command.campaignId] = {
+          ...(confirmationState.readiness[command.campaignId] ?? {}),
+          [playerId]: command.ready,
+        };
+        touchPresence(confirmationState, command.campaignId, playerId);
+        confirmationState.position += 1;
+        finalResult = {
+          kind: 'confirmed',
+          commandId: command.commandId,
+          campaignId: command.campaignId,
+          ready: command.ready,
+          eventIds: [`event-ready-${confirmationState.position}`],
+          position: String(confirmationState.position),
+        };
+      }
+      confirmationState.readyCommandResults[command.commandId] = finalResult;
+      delete confirmationState.pendingReadyCommands[command.commandId];
+      record({
+        operation: 'setReady',
+        commandId: command.commandId,
+        outcome: finalResult.kind,
+      });
+      await store.save(namespace, confirmationState);
+      pendingReadyConfirmations.delete(command.commandId);
+      resolveConfirmation(finalResult);
+    });
+    return confirmation;
+  }
+
+  function scheduleStartConfirmation(
+    command: StartSessionCommand,
+    playerId: string,
+  ): Promise<StartSessionResult> {
+    let resolveConfirmation!: (result: StartSessionResult) => void;
+    const confirmation = new Promise<StartSessionResult>((resolve) => {
+      resolveConfirmation = resolve;
+    });
+    pendingStartConfirmations.set(command.commandId, confirmation);
+    runtimeExecution.schedule(async () => {
+      const confirmationState = await readState();
+      let finalResult: StartSessionResult;
+      const campaign = confirmationState.campaigns[command.campaignId];
+      if (!campaign || campaign.ownerId !== playerId) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'lobby.start.forbidden',
+            category: 'authorization',
+            retry: 'never',
+          },
+        };
+      } else if (campaign.phase === 'active' && campaign.activeSessionId) {
+        finalResult = {
+          kind: 'confirmed',
+          commandId: command.commandId,
+          campaignId: command.campaignId,
+          sessionId: campaign.activeSessionId,
+          eventIds: [],
+          position: String(confirmationState.position),
+        };
+      } else {
+        const lobby = buildLobbyView({
+          campaign,
+          players: confirmationState.players,
+          viewer: confirmationState.players[playerId],
+          readiness: confirmationState.readiness[command.campaignId] ?? {},
+          presence: confirmationState.presence[command.campaignId] ?? {},
+        });
+        if (lobby.startBlockReasons.length > 0) {
+          finalResult = {
+            kind: 'rejected',
+            commandId: command.commandId,
+            problem: {
+              code: 'lobby.start.blocked',
+              category: 'conflict',
+              retry: 'manual',
+            },
+          };
+        } else {
+          confirmationState.position += 1;
+          const sessionId = `session-${manifest.seed}-${command.commandId}`
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/^-|-$/g, '');
+          campaign.phase = 'active';
+          campaign.activeSessionId = sessionId;
+          confirmationState.sessions[sessionId] = {
+            sessionId,
+            campaignId: campaign.campaignId,
+            startedAt: manifest.virtualTime.startsAt,
+          };
+          finalResult = {
+            kind: 'confirmed',
+            commandId: command.commandId,
+            campaignId: command.campaignId,
+            sessionId,
+            eventIds: [`event-session-started-${confirmationState.position}`],
+            position: String(confirmationState.position),
+          };
+        }
+      }
+      confirmationState.startSessionResults[command.commandId] = finalResult;
+      delete confirmationState.pendingStartSessions[command.commandId];
+      record({
+        operation: 'startSession',
+        commandId: command.commandId,
+        outcome: finalResult.kind,
+      });
+      await store.save(namespace, confirmationState);
+      pendingStartConfirmations.delete(command.commandId);
+      resolveConfirmation(finalResult);
+    });
+    return confirmation;
+  }
+
   return {
     access: {
       getCurrentPlayer: () => currentPlayer(),
@@ -441,12 +688,16 @@ export function createStatefulMockRuntime({
         };
         state.players[player.playerId] = player;
         state.currentPlayerId = player.playerId;
+        viewerPlayerId = player.playerId;
+        writeSessionPlayerId(player.playerId);
         await store.save(namespace, state);
         return player;
       },
       async signOut() {
         const state = await readState();
         state.currentPlayerId = null;
+        viewerPlayerId = null;
+        writeSessionPlayerId(null);
         await store.save(namespace, state);
       },
     },
@@ -839,6 +1090,194 @@ export function createStatefulMockRuntime({
         return result ?? { kind: 'unknown' as const };
       },
     },
+    lobby: {
+      async getLobby(campaignId) {
+        const state = await readState();
+        const player = await currentPlayer(state);
+        const campaign = state.campaigns[campaignId];
+        if (!campaign || !player || !campaign.memberIds.includes(player.playerId)) {
+          throw new Error('Lobby unavailable');
+        }
+        if (!campaign.characterProgress[player.playerId]?.hasCharacter) {
+          throw new Error('Lobby requires a completed character');
+        }
+        touchPresence(state, campaignId, player.playerId);
+        await store.save(namespace, state);
+        return buildLobbyView({
+          campaign,
+          players: state.players,
+          viewer: player,
+          readiness: state.readiness[campaignId] ?? {},
+          presence: state.presence[campaignId] ?? {},
+        });
+      },
+      async setReady(command) {
+        const savedState = await readState();
+        const previous = savedState.readyCommandResults[command.commandId];
+        if (previous) return previous;
+        const pending = pendingReadyCommands.get(command.commandId);
+        if (pending) return pending;
+
+        let resolveCommand!: (result: SetReadyResult) => void;
+        const commandResult = new Promise<SetReadyResult>((resolve) => {
+          resolveCommand = resolve;
+        });
+        pendingReadyCommands.set(command.commandId, commandResult);
+        runtimeExecution.schedule(async () => {
+          const state = await readState();
+          const player = await currentPlayer(state);
+          if (!player) {
+            const rejected: SetReadyResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'access.sign-in-required',
+                category: 'authorization',
+                retry: 'never',
+              },
+            };
+            state.readyCommandResults[command.commandId] = rejected;
+            record({
+              operation: 'setReady',
+              commandId: command.commandId,
+              outcome: 'rejected',
+            });
+            await store.save(namespace, state);
+            pendingReadyCommands.delete(command.commandId);
+            resolveCommand(rejected);
+            return;
+          }
+          const accepted: SetReadyResult = {
+            kind: 'accepted',
+            commandId: command.commandId,
+          };
+          state.readyCommandResults[command.commandId] = accepted;
+          state.pendingReadyCommands[command.commandId] = {
+            command,
+            playerId: player.playerId,
+          };
+          record({
+            operation: 'setReady',
+            commandId: command.commandId,
+            outcome: 'accepted',
+          });
+          await store.save(namespace, state);
+          void scheduleReadyConfirmation(command, player.playerId);
+          pendingReadyCommands.delete(command.commandId);
+          resolveCommand(accepted);
+        });
+        return commandResult;
+      },
+      async lookupReadyCommand(commandId) {
+        const pending = pendingReadyConfirmations.get(commandId);
+        if (pending) return pending;
+        const state = await readState();
+        const result = state.readyCommandResults[commandId];
+        const durablePending = state.pendingReadyCommands[commandId];
+        if (result?.kind === 'accepted' && durablePending) {
+          return scheduleReadyConfirmation(
+            durablePending.command,
+            durablePending.playerId,
+          );
+        }
+        return result ?? { kind: 'unknown' as const };
+      },
+      async startSession(command) {
+        const savedState = await readState();
+        const previous = savedState.startSessionResults[command.commandId];
+        if (previous) return previous;
+        const pending = pendingStartCommands.get(command.commandId);
+        if (pending) return pending;
+
+        let resolveCommand!: (result: StartSessionResult) => void;
+        const commandResult = new Promise<StartSessionResult>((resolve) => {
+          resolveCommand = resolve;
+        });
+        pendingStartCommands.set(command.commandId, commandResult);
+        runtimeExecution.schedule(async () => {
+          const state = await readState();
+          const player = await currentPlayer(state);
+          if (!player) {
+            const rejected: StartSessionResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'access.sign-in-required',
+                category: 'authorization',
+                retry: 'never',
+              },
+            };
+            state.startSessionResults[command.commandId] = rejected;
+            record({
+              operation: 'startSession',
+              commandId: command.commandId,
+              outcome: 'rejected',
+            });
+            await store.save(namespace, state);
+            pendingStartCommands.delete(command.commandId);
+            resolveCommand(rejected);
+            return;
+          }
+          const accepted: StartSessionResult = {
+            kind: 'accepted',
+            commandId: command.commandId,
+          };
+          state.startSessionResults[command.commandId] = accepted;
+          state.pendingStartSessions[command.commandId] = {
+            command,
+            playerId: player.playerId,
+          };
+          record({
+            operation: 'startSession',
+            commandId: command.commandId,
+            outcome: 'accepted',
+          });
+          await store.save(namespace, state);
+          void scheduleStartConfirmation(command, player.playerId);
+          pendingStartCommands.delete(command.commandId);
+          resolveCommand(accepted);
+        });
+        return commandResult;
+      },
+      async lookupStartCommand(commandId) {
+        const pending = pendingStartConfirmations.get(commandId);
+        if (pending) return pending;
+        const state = await readState();
+        const result = state.startSessionResults[commandId];
+        const durablePending = state.pendingStartSessions[commandId];
+        if (result?.kind === 'accepted' && durablePending) {
+          return scheduleStartConfirmation(
+            durablePending.command,
+            durablePending.playerId,
+          );
+        }
+        return result ?? { kind: 'unknown' as const };
+      },
+    },
+    session: {
+      async getWorkspace(sessionId) {
+        const state = await readState();
+        const player = await currentPlayer(state);
+        const session = state.sessions[sessionId];
+        const campaign = session ? state.campaigns[session.campaignId] : undefined;
+        if (!session || !campaign || !player || !campaign.memberIds.includes(player.playerId)) {
+          throw new Error('Session unavailable');
+        }
+        touchPresence(state, campaign.campaignId, player.playerId);
+        await store.save(namespace, state);
+        return {
+          sessionId,
+          campaignId: campaign.campaignId,
+          campaignName: campaign.name,
+          phase: 'active' as const,
+          members: campaign.memberIds.map((memberId) => ({
+            playerId: memberId,
+            displayName: state.players[memberId]?.displayName ?? 'Игрок',
+            characterName: campaign.characterProgress[memberId]?.character?.name,
+          })),
+        };
+      },
+    },
     navigation: {
       async getCanonicalRoute() {
         const state = await readState();
@@ -848,14 +1287,20 @@ export function createStatefulMockRuntime({
           candidate.memberIds.includes(player.playerId),
         );
         if (!campaign) return '/';
-        if (campaign.ownerId === player.playerId) {
-          return `/campaigns/${campaign.campaignId}`;
+        if (campaign.phase === 'active' && campaign.activeSessionId) {
+          return `/sessions/${campaign.activeSessionId}`;
         }
         const progress = campaign.characterProgress[player.playerId];
         if (!progress?.hasCharacter) {
+          if (campaign.ownerId === player.playerId) {
+            return `/campaigns/${campaign.campaignId}`;
+          }
           return `/campaigns/${campaign.campaignId}/character`;
         }
-        return `/campaigns/${campaign.campaignId}`;
+        if (campaign.ownerId === player.playerId) {
+          return `/campaigns/${campaign.campaignId}`;
+        }
+        return `/campaigns/${campaign.campaignId}/lobby`;
       },
     },
   };

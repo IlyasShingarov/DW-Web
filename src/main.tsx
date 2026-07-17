@@ -6,6 +6,7 @@ import { IndexedDbRuntimeStateStore } from './app/runtime/runtimeStateStore';
 import {
   joinByInvitationScenario,
   newOwnerScenario,
+  twoActorLobbyScenario,
 } from './app/runtime/scenarios';
 import { createStatefulMockRuntime } from './app/runtime/statefulMockRuntime';
 import './app/styles.css';
@@ -28,9 +29,14 @@ const createIdentities: MockIdentityOption[] = [
   { identityId: 'new-owner', displayName: 'Алексей', subtitle: 'Новый игрок' },
 ];
 
+const usingLobbyJourney = journey === 'two-actor-lobby';
 const usingJoinJourney = journey === 'join-by-invitation';
-const manifest = usingJoinJourney ? joinByInvitationScenario() : newOwnerScenario();
-const identities = usingJoinJourney ? joinIdentities : createIdentities;
+const manifest = usingLobbyJourney
+  ? twoActorLobbyScenario()
+  : usingJoinJourney
+    ? joinByInvitationScenario()
+    : newOwnerScenario();
+const identities = usingLobbyJourney || usingJoinJourney ? joinIdentities : createIdentities;
 
 const runtime = createStatefulMockRuntime({
   manifest,

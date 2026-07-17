@@ -30,6 +30,8 @@ import type {
   CurrentPlayer,
   FrontendRuntime,
   InvitationPreview,
+  LobbyView,
+  SessionWorkspace,
 } from './runtime/contracts';
 import {
   createCampaignDraftRecord,
@@ -137,6 +139,8 @@ export function App({
   const [player, setPlayer] = useState<CurrentPlayer | null | undefined>();
   const joinMatch = location.pathname.match(/^\/join\/([^/]+)$/);
   const characterMatch = location.pathname.match(/^\/campaigns\/([^/]+)\/character$/);
+  const lobbyMatch = location.pathname.match(/^\/campaigns\/([^/]+)\/lobby$/);
+  const sessionMatch = location.pathname.match(/^\/sessions\/([^/]+)$/);
 
   useEffect(() => {
     let active = true;
@@ -155,13 +159,13 @@ export function App({
       navigate(`/sign-in?returnTo=${encodeURIComponent(returnTo)}`, { replace: true });
       return;
     }
-    if (characterMatch) {
+    if (characterMatch || lobbyMatch || sessionMatch) {
       navigate(
         `/sign-in?returnTo=${encodeURIComponent(location.pathname)}`,
         { replace: true },
       );
     }
-  }, [characterMatch, location.pathname, location.search, navigate, player]);
+  }, [characterMatch, lobbyMatch, location.pathname, location.search, navigate, player, sessionMatch]);
 
   useEffect(() => {
     if (
@@ -172,6 +176,32 @@ export function App({
     ) return;
     // Character creation is an interruptible nested task: stay on /character while drafting.
     if (characterMatch) return;
+    if (lobbyMatch || sessionMatch) {
+      let active = true;
+      void runtime.navigation.getCanonicalRoute().then((canonicalRoute) => {
+        if (!active) return;
+        if (
+          sessionMatch &&
+          canonicalRoute.startsWith('/sessions/') &&
+          canonicalRoute !== location.pathname
+        ) {
+          navigate(canonicalRoute, { replace: true });
+        }
+        if (
+          lobbyMatch &&
+          canonicalRoute.startsWith('/sessions/')
+        ) {
+          navigate(canonicalRoute, { replace: true });
+        }
+        if (
+          lobbyMatch &&
+          canonicalRoute.includes('/character')
+        ) {
+          navigate(canonicalRoute, { replace: true });
+        }
+      });
+      return () => { active = false; };
+    }
     if (!/^\/campaigns\/[^/]+$/.test(location.pathname)) return;
     let active = true;
     void runtime.navigation.getCanonicalRoute().then((canonicalRoute) => {
@@ -181,7 +211,7 @@ export function App({
       }
     });
     return () => { active = false; };
-  }, [characterMatch, joinMatch, location.pathname, navigate, player, runtime]);
+  }, [characterMatch, joinMatch, lobbyMatch, location.pathname, navigate, player, runtime, sessionMatch]);
 
   useLayoutEffect(() => {
     const heading = document.querySelector<HTMLElement>('main h1');
@@ -232,6 +262,23 @@ export function App({
         repositories={repositories}
         campaignId={characterMatch[1]}
         player={player}
+        navigate={navigate}
+      />
+    );
+  } else if (lobbyMatch && player) {
+    content = (
+      <LobbyPage
+        runtime={runtime}
+        campaignId={lobbyMatch[1]}
+        player={player}
+        navigate={navigate}
+      />
+    );
+  } else if (sessionMatch && player) {
+    content = (
+      <SessionPage
+        runtime={runtime}
+        sessionId={sessionMatch[1]}
         navigate={navigate}
       />
     );
@@ -333,6 +380,9 @@ function safeReturnTo(search: string): string {
   }
   if (/^\/join\/[^/]+$/.test(returnTo)) return returnTo;
   if (/^\/campaigns\/[^/]+\/character$/.test(returnTo)) return returnTo;
+  if (/^\/campaigns\/[^/]+\/lobby$/.test(returnTo)) return returnTo;
+  if (/^\/campaigns\/[^/]+$/.test(returnTo)) return returnTo;
+  if (/^\/sessions\/[^/]+$/.test(returnTo)) return returnTo;
   return '/';
 }
 
@@ -1092,7 +1142,13 @@ function CharacterEntryPage({
         repositories.pendingCharacterCommands.remove(player.playerId, campaignId),
       ]);
       setCommandState('completed');
-      navigate(`/campaigns/${campaignId}`, { replace: true });
+      const isOwner = campaign?.ownerId === player.playerId;
+      navigate(
+        isOwner
+          ? `/campaigns/${campaignId}`
+          : `/campaigns/${campaignId}/lobby`,
+        { replace: true },
+      );
       return;
     }
 
@@ -1359,7 +1415,16 @@ function CampaignCenterPage({
               Создать персонажа
             </AppLink>
           )}
-          {invitation && (
+          {campaign.capabilities.canOpenLobby ? (
+            <AppLink
+              to={`/campaigns/${campaignId}/lobby`}
+              navigate={navigate}
+              className={canCreateCharacter ? 'button' : 'button primary'}
+            >
+              Перейти в лобби
+            </AppLink>
+          ) : null}
+          {invitation && campaign.capabilities.canManageInvitations && (
             <div className="invite-share" aria-label="Действующее приглашение">
               <p className="card-kicker">Приглашение</p>
               <p>Код <strong>{invitation.shortCode}</strong></p>
@@ -1377,6 +1442,277 @@ function CampaignCenterPage({
           </dl>
         </aside>
       </div>
+    </section>
+  );
+}
+
+function presenceLabel(presence: LobbyView['members'][number]['presence']): string {
+  if (presence === 'online') return 'в сети';
+  if (presence === 'reconnecting') return 'переподключается';
+  return 'не в сети';
+}
+
+function LobbyPage({
+  runtime,
+  campaignId,
+  player,
+  navigate,
+}: {
+  runtime: FrontendRuntime;
+  campaignId: string;
+  player: CurrentPlayer;
+  navigate: Navigate;
+}) {
+  const [lobby, setLobby] = useState<LobbyView | null>();
+  const [busy, setBusy] = useState<'ready' | 'start' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await runtime.lobby.getLobby(campaignId);
+      setLobby(next);
+      setError(null);
+      if (next.phase === 'active' && next.activeSessionId) {
+        navigate(`/sessions/${next.activeSessionId}`, { replace: true });
+      }
+    } catch {
+      setLobby(null);
+    }
+  }, [campaignId, navigate, runtime]);
+
+  useEffect(() => {
+    let active = true;
+    void refresh().then(() => {
+      if (!active) return;
+    });
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 700);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+
+  async function toggleReady() {
+    if (!lobby || !lobby.capabilities.canSetReady || busy) return;
+    setBusy('ready');
+    const commandId = crypto.randomUUID();
+    let result = await runtime.lobby.setReady({
+      commandId,
+      campaignId,
+      ready: !lobby.self.ready,
+    });
+    if (result.kind === 'accepted') {
+      const lookedUp = await runtime.lobby.lookupReadyCommand(commandId);
+      if (lookedUp.kind === 'unknown') {
+        setBusy(null);
+        setError('Не удалось изменить готовность.');
+        return;
+      }
+      result = lookedUp;
+    }
+    setBusy(null);
+    if (result.kind === 'rejected') {
+      setError('Не удалось изменить готовность.');
+      return;
+    }
+    await refresh();
+  }
+
+  async function startSession() {
+    if (!lobby || !lobby.capabilities.canStartSession || busy) return;
+    if (lobby.startBlockReasons.length > 0) return;
+    setBusy('start');
+    const commandId = crypto.randomUUID();
+    let result = await runtime.lobby.startSession({
+      commandId,
+      campaignId,
+    });
+    if (result.kind === 'accepted') {
+      const lookedUp = await runtime.lobby.lookupStartCommand(commandId);
+      if (lookedUp.kind === 'unknown') {
+        setBusy(null);
+        setError('Сессию пока нельзя начать.');
+        return;
+      }
+      result = lookedUp;
+    }
+    setBusy(null);
+    if (result.kind === 'rejected') {
+      setError('Сессию пока нельзя начать.');
+      await refresh();
+      return;
+    }
+    if (result.kind === 'confirmed') {
+      navigate(`/sessions/${result.sessionId}`, { replace: true });
+    }
+  }
+
+  if (lobby === undefined) {
+    return <div className="boot-state" role="status">Открываем лобби…</div>;
+  }
+  if (lobby === null) {
+    return (
+      <section className="page-card narrow">
+        <h1>Лобби недоступно</h1>
+        <p>Сначала завершите персонажа или вернитесь в центр кампании.</p>
+        <AppLink to={`/campaigns/${campaignId}`} navigate={navigate} className="button">
+          К центру кампании
+        </AppLink>
+      </section>
+    );
+  }
+
+  const canStart =
+    lobby.capabilities.canStartSession &&
+    lobby.startBlockReasons.length === 0 &&
+    busy !== 'start';
+
+  return (
+    <section className="lobby-page">
+      <div className="center-heading">
+        <div>
+          <p className="eyebrow">Лобби · {player.displayName}</p>
+          <h1>{lobby.campaignName}</h1>
+          <p className="lead">
+            Отметьте готовность. Сессию запускает только владелец кампании после готовности всех
+            присоединившихся игроков.
+          </p>
+        </div>
+      </div>
+
+      <ul className="lobby-roster" aria-label="Участники лобби">
+        {lobby.members.map((member) => (
+          <li key={member.playerId} className={`lobby-member presence-${member.presence}`}>
+            <span className={`status-dot ${member.presence}`} aria-hidden="true" />
+            <div>
+              <strong>{member.character?.name ?? 'Без персонажа'}</strong>
+                    <small>
+                      {member.displayName}
+                      {member.isOwner ? ' · владелец кампании' : ''}
+                    </small>
+                    <small>
+                      Персонаж: {member.characterCompleted ? 'завершён' : 'не завершён'}
+                      {' · '}
+                      Готовность: {member.ready ? 'готова' : 'не отмечена'}
+                      {' · '}
+                      Связь: {presenceLabel(member.presence)}
+                    </small>
+            </div>
+            <b>{member.ready ? 'Готов' : 'Не готов'}</b>
+          </li>
+        ))}
+        {lobby.openSeats > 0 ? (
+          <li className="lobby-member open-seat">
+            <span className="status-dot empty" aria-hidden="true" />
+            <div>
+              <strong>Свободные места: {lobby.openSeats}</strong>
+              <small>Пустые места не блокируют старт</small>
+            </div>
+            <b>Не блокирует</b>
+          </li>
+        ) : null}
+      </ul>
+
+      {lobby.capabilities.canStartSession ? (
+        <div
+          className={`notice ${lobby.startBlockReasons.length ? 'warning' : 'accent'}`}
+          role="status"
+        >
+          <strong>
+            {lobby.startBlockReasons.length
+              ? 'Сессию пока нельзя начать'
+              : 'Все присоединившиеся игроки готовы'}
+          </strong>
+          <span>
+            {lobby.startBlockReasons.length
+              ? lobby.startBlockReasons.map((reason) => reason.message).join(' ')
+              : 'Отключённый готовый игрок и свободные места не мешают запуску.'}
+          </span>
+        </div>
+      ) : (
+        <div className="notice accent" role="status">
+          <strong>Ожидайте запуска владельцем</strong>
+          <span>Вы видите подготовку группы, но запуск сессии вам недоступен.</span>
+        </div>
+      )}
+
+      {error ? <p className="field-error" role="alert">{error}</p> : null}
+
+      <div className="form-actions lobby-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={!lobby.capabilities.canSetReady || busy === 'ready'}
+          onClick={() => void toggleReady()}
+        >
+          {lobby.self.ready ? 'Снять готовность' : 'Я готов'}
+        </button>
+        {lobby.capabilities.canStartSession ? (
+          <button
+            type="button"
+            className="button primary"
+            disabled={!canStart}
+            onClick={() => void startSession()}
+          >
+            {busy === 'start' ? 'Запускаем сессию…' : 'Начать сессию'}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function SessionPage({
+  runtime,
+  sessionId,
+  navigate,
+}: {
+  runtime: FrontendRuntime;
+  sessionId: string;
+  navigate: Navigate;
+}) {
+  const [workspace, setWorkspace] = useState<SessionWorkspace | null>();
+
+  useEffect(() => {
+    let active = true;
+    void runtime.session.getWorkspace(sessionId).then(
+      (value) => active && setWorkspace(value),
+      () => active && setWorkspace(null),
+    );
+    return () => { active = false; };
+  }, [runtime, sessionId]);
+
+  if (workspace === undefined) {
+    return <div className="boot-state" role="status">Открываем сессию…</div>;
+  }
+  if (workspace === null) {
+    return (
+      <section className="page-card narrow">
+        <h1>Сессия недоступна</h1>
+        <AppLink to="/" navigate={navigate}>На главную</AppLink>
+      </section>
+    );
+  }
+
+  return (
+    <section className="session-page">
+      <p className="eyebrow">Сессия активна</p>
+      <h1>{workspace.campaignName}</h1>
+      <p className="lead">
+        Подтверждённый старт открыл общую сессию. Рабочее пространство и история появятся в следующих
+        срезах.
+      </p>
+      <ul className="session-members" aria-label="Участники сессии">
+        {workspace.members.map((member) => (
+          <li key={member.playerId}>
+            <strong>{member.characterName ?? 'Без персонажа'}</strong>
+            <span>{member.displayName}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="muted">Идентификатор сессии: <code>{workspace.sessionId}</code></p>
     </section>
   );
 }

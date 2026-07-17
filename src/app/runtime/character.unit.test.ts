@@ -205,7 +205,7 @@ describe('character adapter contract', () => {
       },
     });
     await expect(runtime.navigation.getCanonicalRoute()).resolves.toBe(
-      `/campaigns/${JOIN_INVITE_IDS.campaignId}`,
+      `/campaigns/${JOIN_INVITE_IDS.campaignId}/lobby`,
     );
   });
 

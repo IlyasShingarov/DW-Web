@@ -103,10 +103,13 @@ export type JoinCampaignResult =
       problem: FrontendProblem;
     };
 
+export type CampaignPhase = 'preparation' | 'active';
+
 export type CampaignSummary = {
   campaignId: string;
   name: string;
-  phase: 'preparation';
+  phase: CampaignPhase;
+  activeSessionId?: string;
 };
 
 export type CampaignCenter = CampaignSummary & {
@@ -132,7 +135,99 @@ export type CampaignCenter = CampaignSummary & {
   capabilities: {
     canCreateCharacter: boolean;
     canManageInvitations: boolean;
+    canOpenLobby: boolean;
   };
+};
+
+export type MockPresenceConnection = 'online' | 'reconnecting' | 'offline';
+
+export type LobbyMember = {
+  playerId: string;
+  displayName: string;
+  isOwner: boolean;
+  characterCompleted: boolean;
+  character?: ConfirmedCharacter;
+  ready: boolean;
+  presence: MockPresenceConnection;
+};
+
+export type LobbyStartBlockReason =
+  | { code: 'no-completed-character'; message: string }
+  | { code: 'character-incomplete'; playerId: string; displayName: string; message: string }
+  | { code: 'not-ready'; playerId: string; displayName: string; message: string };
+
+export type LobbyView = {
+  campaignId: string;
+  campaignName: string;
+  phase: CampaignPhase;
+  activeSessionId?: string;
+  openSeats: number;
+  members: LobbyMember[];
+  self: {
+    playerId: string;
+    ready: boolean;
+    characterCompleted: boolean;
+  };
+  capabilities: {
+    canSetReady: boolean;
+    canStartSession: boolean;
+  };
+  startBlockReasons: LobbyStartBlockReason[];
+};
+
+export type SetReadyCommand = {
+  commandId: string;
+  campaignId: string;
+  ready: boolean;
+};
+
+export type SetReadyResult =
+  | { kind: 'accepted'; commandId: string }
+  | {
+      kind: 'confirmed';
+      commandId: string;
+      campaignId: string;
+      ready: boolean;
+      eventIds: string[];
+      position: string;
+    }
+  | {
+      kind: 'rejected';
+      commandId: string;
+      problem: FrontendProblem;
+    };
+
+export type StartSessionCommand = {
+  commandId: string;
+  campaignId: string;
+};
+
+export type StartSessionResult =
+  | { kind: 'accepted'; commandId: string }
+  | {
+      kind: 'confirmed';
+      commandId: string;
+      campaignId: string;
+      sessionId: string;
+      eventIds: string[];
+      position: string;
+    }
+  | {
+      kind: 'rejected';
+      commandId: string;
+      problem: FrontendProblem;
+    };
+
+export type SessionWorkspace = {
+  sessionId: string;
+  campaignId: string;
+  campaignName: string;
+  phase: 'active';
+  members: Array<{
+    playerId: string;
+    displayName: string;
+    characterName?: string;
+  }>;
 };
 
 export type ConfirmedCharacter = {
@@ -219,6 +314,18 @@ export interface CharacterPort {
   ): Promise<CompleteCharacterResult | { kind: 'unknown' }>;
 }
 
+export interface LobbyPort {
+  getLobby(campaignId: string): Promise<LobbyView>;
+  setReady(command: SetReadyCommand): Promise<SetReadyResult>;
+  lookupReadyCommand(commandId: string): Promise<SetReadyResult | { kind: 'unknown' }>;
+  startSession(command: StartSessionCommand): Promise<StartSessionResult>;
+  lookupStartCommand(commandId: string): Promise<StartSessionResult | { kind: 'unknown' }>;
+}
+
+export interface SessionPort {
+  getWorkspace(sessionId: string): Promise<SessionWorkspace>;
+}
+
 export interface NavigationPort {
   getCanonicalRoute(): Promise<string>;
 }
@@ -235,5 +342,7 @@ export type FrontendRuntime = {
   campaigns: CampaignDiscoveryPort;
   campaignCenter: CampaignCenterPort;
   character: CharacterPort;
+  lobby: LobbyPort;
+  session: SessionPort;
   navigation: NavigationPort;
 };

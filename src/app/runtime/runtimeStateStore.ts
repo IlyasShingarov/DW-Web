@@ -7,10 +7,21 @@ import type {
   CurrentPlayer,
   JoinCampaignCommand,
   JoinCampaignResult,
+  MockPresenceConnection,
+  SetReadyCommand,
+  SetReadyResult,
+  StartSessionCommand,
+  StartSessionResult,
 } from './contracts';
 import type { CharacterDraft } from '../model/characterDraft';
 import type { InvitationSeed } from './scenarios';
 import Dexie, { type EntityTable } from 'dexie';
+
+export type SessionRecord = {
+  sessionId: string;
+  campaignId: string;
+  startedAt: string;
+};
 
 export type RuntimeState = {
   currentPlayerId: string | null;
@@ -21,9 +32,14 @@ export type RuntimeState = {
     draft: CharacterDraft;
     revision: number;
   }>;
+  readiness: Record<string, Record<string, boolean>>;
+  presence: Record<string, Record<string, MockPresenceConnection>>;
+  sessions: Record<string, SessionRecord>;
   commandResults: Record<string, CreateCampaignResult>;
   joinCommandResults: Record<string, JoinCampaignResult>;
   completeCharacterResults: Record<string, CompleteCharacterResult>;
+  readyCommandResults: Record<string, SetReadyResult>;
+  startSessionResults: Record<string, StartSessionResult>;
   pendingCampaignCreations: Record<string, {
     command: CreateCampaignCommand;
     playerId: string;
@@ -34,6 +50,14 @@ export type RuntimeState = {
   }>;
   pendingCharacterCompletions: Record<string, {
     command: CompleteCharacterCommand;
+    playerId: string;
+  }>;
+  pendingReadyCommands: Record<string, {
+    command: SetReadyCommand;
+    playerId: string;
+  }>;
+  pendingStartSessions: Record<string, {
+    command: StartSessionCommand;
     playerId: string;
   }>;
   position: number;
@@ -95,17 +119,27 @@ function normalizeRuntimeState(state: RuntimeState): RuntimeState {
     ...state,
     invitations: state.invitations ?? {},
     characterDrafts: state.characterDrafts ?? {},
+    readiness: state.readiness ?? {},
+    presence: state.presence ?? {},
+    sessions: state.sessions ?? {},
     joinCommandResults: state.joinCommandResults ?? {},
     completeCharacterResults: state.completeCharacterResults ?? {},
+    readyCommandResults: state.readyCommandResults ?? {},
+    startSessionResults: state.startSessionResults ?? {},
     pendingCampaignCreations: state.pendingCampaignCreations ?? {},
     pendingJoins: state.pendingJoins ?? {},
     pendingCharacterCompletions: state.pendingCharacterCompletions ?? {},
+    pendingReadyCommands: state.pendingReadyCommands ?? {},
+    pendingStartSessions: state.pendingStartSessions ?? {},
   };
 }
 
 export function createEmptyRuntimeState(initial: {
   campaigns?: CampaignCenter[];
   invitations?: InvitationSeed[];
+  readiness?: RuntimeState['readiness'];
+  presence?: RuntimeState['presence'];
+  sessions?: RuntimeState['sessions'];
 } = {}): RuntimeState {
   const campaigns = initial.campaigns ?? [];
   const invitations = initial.invitations ?? [];
@@ -123,12 +157,19 @@ export function createEmptyRuntimeState(initial: {
       ]),
     ),
     characterDrafts: {},
+    readiness: initial.readiness ?? {},
+    presence: initial.presence ?? {},
+    sessions: initial.sessions ?? {},
     commandResults: {},
     joinCommandResults: {},
     completeCharacterResults: {},
+    readyCommandResults: {},
+    startSessionResults: {},
     pendingCampaignCreations: {},
     pendingJoins: {},
     pendingCharacterCompletions: {},
+    pendingReadyCommands: {},
+    pendingStartSessions: {},
     position: 0,
   };
 }

@@ -22,7 +22,7 @@ export type NewOwnerScenarioManifest = {
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-16T10:00:00.000Z' };
   faultRules: Array<{
-    operation: 'createCampaign' | 'joinCampaign';
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession';
     outcome: 'rejected';
   }>;
   expectedCheckpoints: Array<'campaign-created'>;
@@ -52,15 +52,48 @@ export type JoinByInvitationScenarioManifest = {
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-17T12:00:00.000Z' };
   faultRules: Array<{
-    operation: 'createCampaign' | 'joinCampaign';
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession';
     outcome: 'rejected';
   }>;
   expectedCheckpoints: Array<'player-joined'>;
 };
 
+export type TwoActorLobbyScenarioManifest = {
+  scenarioId: 'two-actor-lobby';
+  schemaVersion: 1;
+  seed: 2301;
+  initialState: {
+    campaigns: CampaignCenter[];
+    invitations: InvitationSeed[];
+    readiness: Record<string, Record<string, boolean>>;
+    presence: Record<string, Record<string, 'online' | 'reconnecting' | 'offline'>>;
+  };
+  identities: Array<
+    | {
+        identityId: 'campaign-owner';
+        playerId: 'player-owner';
+        displayName: string;
+      }
+    | {
+        identityId: 'invitee';
+        playerId: 'player-invitee';
+        displayName: string;
+      }
+  >;
+  expectedCommands: Array<'setReady' | 'startSession'>;
+  actorScripts: [];
+  virtualTime: { startsAt: '2026-07-17T14:00:00.000Z' };
+  faultRules: Array<{
+    operation: 'createCampaign' | 'joinCampaign' | 'setReady' | 'startSession';
+    outcome: 'rejected';
+  }>;
+  expectedCheckpoints: Array<'session-started'>;
+};
+
 export type ScenarioManifest =
   | NewOwnerScenarioManifest
-  | JoinByInvitationScenarioManifest;
+  | JoinByInvitationScenarioManifest
+  | TwoActorLobbyScenarioManifest;
 
 export const JOIN_INVITE_IDS = {
   campaignId: 'campaign-invite-dorville',
@@ -70,6 +103,13 @@ export const JOIN_INVITE_IDS = {
   unavailableCode: 'NOPE01',
   fullCode: 'FULL99',
   fullCampaignId: 'campaign-invite-full',
+} as const;
+
+export const LOBBY_IDS = {
+  campaignId: 'campaign-lobby-dorville',
+  shortCode: 'L8B-9Y3',
+  linkToken: 'invite-lobby-open',
+  sessionIdPrefix: 'session-lobby',
 } as const;
 
 export function newOwnerScenario(
@@ -99,6 +139,14 @@ export function newOwnerScenario(
   };
 }
 
+function baseCapabilities(isOwner: boolean, hasCharacter: boolean) {
+  return {
+    canCreateCharacter: !hasCharacter,
+    canManageInvitations: isOwner,
+    canOpenLobby: hasCharacter,
+  };
+}
+
 function openCampaign(): CampaignCenter {
   return {
     campaignId: JOIN_INVITE_IDS.campaignId,
@@ -121,10 +169,7 @@ function openCampaign(): CampaignCenter {
     characterProgress: {
       'player-owner': { hasCharacter: false },
     },
-    capabilities: {
-      canCreateCharacter: true,
-      canManageInvitations: true,
-    },
+    capabilities: baseCapabilities(true, false),
   };
 }
 
@@ -152,10 +197,50 @@ function fullCampaign(): CampaignCenter {
       'player-a': { hasCharacter: false },
       'player-b': { hasCharacter: false },
     },
-    capabilities: {
-      canCreateCharacter: true,
-      canManageInvitations: true,
+    capabilities: baseCapabilities(true, false),
+  };
+}
+
+function lobbyCampaign(): CampaignCenter {
+  return {
+    campaignId: LOBBY_IDS.campaignId,
+    name: 'Тени над Дорвилем',
+    phase: 'preparation',
+    ownerId: 'player-owner',
+    ownerDisplayName: 'Марта Лис',
+    memberIds: ['player-owner', 'player-invitee'],
+    maxPlayers: 5,
+    rulesVersion: 'dw-classic',
+    tone: 'Героическое фэнтези',
+    contentLimits: 'Согласуем границы до первой сессии',
+    initialSituation: 'Колокол заброшенной башни звонит сам по себе.',
+    invitations: [
+      {
+        shortCode: LOBBY_IDS.shortCode,
+        linkPath: `/join/${LOBBY_IDS.shortCode}`,
+      },
+    ],
+    characterProgress: {
+      'player-owner': {
+        hasCharacter: true,
+        character: {
+          name: 'Мира',
+          characterClass: 'fighter',
+          look: 'Стальной взгляд',
+          bond: 'Охраняет караван',
+        },
+      },
+      'player-invitee': {
+        hasCharacter: true,
+        character: {
+          name: 'Эйра',
+          characterClass: 'wizard',
+          look: 'Внимательный взгляд',
+          bond: 'Долг перед старым другом',
+        },
+      },
     },
+    capabilities: baseCapabilities(true, true),
   };
 }
 
@@ -220,5 +305,59 @@ export function joinByInvitationScenario(
       ? [{ operation: 'joinCampaign', outcome: 'rejected' }]
       : [],
     expectedCheckpoints: ['player-joined'],
+  };
+}
+
+export function twoActorLobbyScenario(
+  options: {
+    inviteePresence?: 'online' | 'reconnecting' | 'offline';
+  } = {},
+): TwoActorLobbyScenarioManifest {
+  const campaign = lobbyCampaign();
+  return {
+    scenarioId: 'two-actor-lobby',
+    schemaVersion: 1,
+    seed: 2301,
+    initialState: {
+      campaigns: [campaign],
+      invitations: [
+        {
+          inviteRef: LOBBY_IDS.shortCode,
+          shortCode: LOBBY_IDS.shortCode,
+          linkToken: LOBBY_IDS.linkToken,
+          campaignId: LOBBY_IDS.campaignId,
+          status: 'active',
+        },
+      ],
+      readiness: {
+        [LOBBY_IDS.campaignId]: {
+          'player-owner': false,
+          'player-invitee': false,
+        },
+      },
+      presence: {
+        [LOBBY_IDS.campaignId]: {
+          'player-owner': 'online',
+          'player-invitee': options.inviteePresence ?? 'online',
+        },
+      },
+    },
+    identities: [
+      {
+        identityId: 'campaign-owner',
+        playerId: 'player-owner',
+        displayName: 'Марта Лис',
+      },
+      {
+        identityId: 'invitee',
+        playerId: 'player-invitee',
+        displayName: 'Марина',
+      },
+    ],
+    expectedCommands: ['setReady', 'startSession'],
+    actorScripts: [],
+    virtualTime: { startsAt: '2026-07-17T14:00:00.000Z' },
+    faultRules: [],
+    expectedCheckpoints: ['session-started'],
   };
 }

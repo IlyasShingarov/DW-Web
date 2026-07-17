@@ -66,6 +66,14 @@ export function createScenarioHarness(options: RuntimeOptions): ScenarioHarness 
         ) {
           throw new Error('Expected checkpoint was not reached: character-completed');
         }
+        if (
+          checkpoints.includes('session-started') &&
+          !trace.some(
+            (entry) => entry.operation === 'startSession' && entry.outcome === 'confirmed',
+          )
+        ) {
+          throw new Error('Expected checkpoint was not reached: session-started');
+        }
       },
     },
   };

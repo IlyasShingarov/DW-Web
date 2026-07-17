@@ -9,10 +9,15 @@ import {
 } from './repositories/localRepositories';
 import { createCampaignDraft } from './model/campaignDraft';
 import { MemoryRuntimeStateStore } from './runtime/runtimeStateStore';
-import { JOIN_INVITE_IDS, joinByInvitationScenario, newOwnerScenario } from './runtime/scenarios';
+import { JOIN_INVITE_IDS, LOBBY_IDS, joinByInvitationScenario, newOwnerScenario, twoActorLobbyScenario } from './runtime/scenarios';
 import { createStatefulMockRuntime } from './runtime/statefulMockRuntime';
 import type { FrontendRuntime } from './runtime/contracts';
 import { createScenarioHarness } from '../test/scenarioHarness';
+
+beforeEach(() => {
+  window.history.replaceState(null, '', '/');
+  window.sessionStorage.clear();
+});
 
 function createRuntime(options: Parameters<typeof newOwnerScenario>[0] = {}) {
   return createStatefulMockRuntime({
@@ -427,8 +432,9 @@ describe('character creation UI seam', () => {
     await harness.control.runUntilIdle();
 
     expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
-    expect(screen.getByText(/Персонаж Эйра · Волшебница/)).toBeVisible();
-    expect(window.location.pathname).toBe(`/campaigns/${JOIN_INVITE_IDS.campaignId}`);
+    expect(screen.getByText(/Лобби/)).toBeVisible();
+    expect(screen.getByText(/Эйра/)).toBeVisible();
+    expect(window.location.pathname).toBe(`/campaigns/${JOIN_INVITE_IDS.campaignId}/lobby`);
   });
 
   it('restores a local character draft after reload', async () => {
@@ -491,5 +497,180 @@ describe('character creation UI seam', () => {
     expect(screen.getByLabelText('Имя персонажа')).toHaveValue('Эйра');
     expect(screen.getByLabelText('Облик')).toHaveValue('Дорожный плащ');
     expect(screen.getByText(/Черновик восстановлен/)).toBeVisible();
+  });
+});
+
+describe('lobby UI seam', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/');
+    window.sessionStorage.clear();
+  });
+
+  const lobbyIdentities = [
+    { identityId: 'campaign-owner', displayName: 'Марта Лис', subtitle: 'Владелец кампании' },
+    { identityId: 'invitee', displayName: 'Марина', subtitle: 'Приглашённый игрок' },
+  ] as const;
+
+  it('lets the owner start only after both players are ready', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const runId = 'lobby-ui-start';
+    const ownerHarness = createScenarioHarness({
+      manifest: twoActorLobbyScenario(),
+      runId,
+      store,
+    });
+    const inviteeRuntime = createStatefulMockRuntime({
+      manifest: twoActorLobbyScenario(),
+      runId,
+      store,
+    });
+
+    await ownerHarness.runtime.access.signInMock({ identityId: 'campaign-owner' });
+    await inviteeRuntime.access.signInMock({ identityId: 'invitee' });
+    await inviteeRuntime.lobby.setReady({
+      commandId: 'invitee-ready',
+      campaignId: LOBBY_IDS.campaignId,
+      ready: true,
+    });
+    await inviteeRuntime.lobby.lookupReadyCommand('invitee-ready');
+
+    // Re-bind this tab to the owner after the invitee runtime touched sessionStorage.
+    window.sessionStorage.clear();
+    await ownerHarness.runtime.access.signInMock({ identityId: 'campaign-owner' });
+
+    window.history.replaceState(null, '', `/campaigns/${LOBBY_IDS.campaignId}/lobby`);
+    const user = userEvent.setup();
+    render(
+      <App
+        runtime={ownerHarness.runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...lobbyIdentities]}
+      />,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Начать сессию' })).toBeDisabled();
+    expect(screen.getByText(/ещё не отметил готовность/)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Я готов' }));
+    await ownerHarness.control.runUntilIdle();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Начать сессию' })).toBeEnabled();
+    });
+    await user.click(screen.getByRole('button', { name: 'Начать сессию' }));
+    await ownerHarness.control.runUntilIdle();
+
+    await waitFor(() => {
+      expect(window.location.pathname).toMatch(/^\/sessions\//);
+    });
+    expect(await screen.findByText(/Сессия активна/)).toBeVisible();
+    ownerHarness.control.assertSatisfied();
+  });
+
+  it('hides start controls from the invitee', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: twoActorLobbyScenario(),
+      runId: 'lobby-ui-invitee',
+      store: new MemoryRuntimeStateStore(),
+    });
+    await runtime.access.signInMock({ identityId: 'invitee' });
+    window.history.replaceState(null, '', `/campaigns/${LOBBY_IDS.campaignId}/lobby`);
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...lobbyIdentities]}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+    expect(screen.getByText(/запуск сессии вам недоступен/i)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Начать сессию' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Я готов' })).toBeEnabled();
+  });
+
+  it('shows lobby unavailable when the character is missing', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: joinByInvitationScenario(),
+      runId: 'lobby-ui-missing-character',
+      store: new MemoryRuntimeStateStore(),
+    });
+    await runtime.access.signInMock({ identityId: 'campaign-owner' });
+    window.history.replaceState(null, '', `/campaigns/${JOIN_INVITE_IDS.campaignId}/lobby`);
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...lobbyIdentities]}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: 'Лобби недоступно' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'К центру кампании' })).toBeVisible();
+  });
+
+  it('shows session unavailable for an unknown session id', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: twoActorLobbyScenario(),
+      runId: 'session-ui-missing',
+      store: new MemoryRuntimeStateStore(),
+    });
+    await runtime.access.signInMock({ identityId: 'campaign-owner' });
+    window.history.replaceState(null, '', '/sessions/missing-session');
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...lobbyIdentities]}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: 'Сессия недоступна' })).toBeVisible();
+  });
+
+  it('returns to lobby after mock sign-in via returnTo', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: twoActorLobbyScenario(),
+      runId: 'lobby-return-to',
+      store: new MemoryRuntimeStateStore(),
+    });
+    window.history.replaceState(
+      null,
+      '',
+      `/sign-in?returnTo=${encodeURIComponent(`/campaigns/${LOBBY_IDS.campaignId}/lobby`)}`,
+    );
+    const user = userEvent.setup();
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...lobbyIdentities]}
+      />,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Войти как Марта Лис' }));
+    expect(await screen.findByText(/Лобби/)).toBeVisible();
+    expect(window.location.pathname).toBe(`/campaigns/${LOBBY_IDS.campaignId}/lobby`);
+  });
+
+  it('opens campaign center from center returnTo and shows lobby link', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: twoActorLobbyScenario(),
+      runId: 'center-return-to',
+      store: new MemoryRuntimeStateStore(),
+    });
+    window.history.replaceState(
+      null,
+      '',
+      `/sign-in?returnTo=${encodeURIComponent(`/campaigns/${LOBBY_IDS.campaignId}`)}`,
+    );
+    const user = userEvent.setup();
+    render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={[...lobbyIdentities]}
+      />,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Войти как Марта Лис' }));
+    expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Перейти в лобби' })).toBeVisible();
   });
 });

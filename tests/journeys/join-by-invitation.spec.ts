@@ -74,8 +74,11 @@ test('invited player joins, creates a character, continues after reload, and com
   await page.getByRole('button', { name: 'Завершить персонажа' }).click();
 
   await expect(page.getByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
-  await expect(page.getByText(/Персонаж Эйра · Волшебница/)).toBeVisible();
-  await expect(page).toHaveURL(new RegExp(`/campaigns/${JOIN_INVITE_IDS.campaignId}$`));
+  await expect(page.getByText(/Лобби/)).toBeVisible();
+  await expect(page.getByText(/Эйра/)).toBeVisible();
+  await expect(page).toHaveURL(
+    new RegExp(`/campaigns/${JOIN_INVITE_IDS.campaignId}/lobby`),
+  );
   await expectAccessible(page);
   if (testInfo.project.name === 'chromium') {
     await expect(page).toHaveScreenshot('invite-character-completed.png', {
