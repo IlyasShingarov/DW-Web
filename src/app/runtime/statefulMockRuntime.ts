@@ -1,5 +1,11 @@
 import { validateCampaignDraft } from '../model/campaignDraft';
+import {
+  createCharacterDraft,
+  validateCharacterDraft,
+} from '../model/characterDraft';
 import type {
+  CompleteCharacterCommand,
+  CompleteCharacterResult,
   CreateCampaignCommand,
   CreateCampaignResult,
   FrontendRuntime,
@@ -7,8 +13,11 @@ import type {
   JoinCampaignCommand,
   JoinCampaignResult,
   RuntimeTraceEntry,
+  SaveCharacterDraftCommand,
+  SaveCharacterDraftResult,
 } from './contracts';
 import {
+  characterDraftKey,
   createEmptyRuntimeState,
   normalizeInviteRef,
   shortCodeFor,
@@ -103,10 +112,23 @@ function projectCampaignCenter(
   campaign: RuntimeState['campaigns'][string],
   playerId: string,
 ) {
+  const progress = campaign.characterProgress[playerId];
   return {
-    ...campaign,
+    campaignId: campaign.campaignId,
+    name: campaign.name,
+    phase: campaign.phase,
+    ownerId: campaign.ownerId,
+    ownerDisplayName: campaign.ownerDisplayName,
+    memberIds: campaign.memberIds,
+    maxPlayers: campaign.maxPlayers,
+    rulesVersion: campaign.rulesVersion,
+    tone: campaign.tone,
+    contentLimits: campaign.contentLimits,
+    initialSituation: campaign.initialSituation,
+    invitations: campaign.invitations,
+    characterProgress: campaign.characterProgress,
     capabilities: {
-      canCreateCharacter: true,
+      canCreateCharacter: !progress?.hasCharacter,
       canManageInvitations: campaign.ownerId === playerId,
     },
   };
@@ -124,6 +146,8 @@ export function createStatefulMockRuntime({
   const pendingCampaignConfirmations = new Map<string, Promise<CreateCampaignResult>>();
   const pendingJoinCommands = new Map<string, Promise<JoinCampaignResult>>();
   const pendingJoinConfirmations = new Map<string, Promise<JoinCampaignResult>>();
+  const pendingCompleteCommands = new Map<string, Promise<CompleteCharacterResult>>();
+  const pendingCompleteConfirmations = new Map<string, Promise<CompleteCharacterResult>>();
   const runtimeExecution: RuntimeExecution = execution ?? {
     schedule: (task) => queueMicrotask(() => void task()),
     record: () => undefined,
@@ -145,10 +169,13 @@ export function createStatefulMockRuntime({
       players: state.players,
       campaigns: state.campaigns,
       invitations: state.invitations || {},
+      characterDrafts: state.characterDrafts || {},
       commandResults: state.commandResults,
       joinCommandResults: state.joinCommandResults || {},
+      completeCharacterResults: state.completeCharacterResults || {},
       pendingCampaignCreations: state.pendingCampaignCreations || {},
       pendingJoins: state.pendingJoins || {},
+      pendingCharacterCompletions: state.pendingCharacterCompletions || {},
       position: state.position,
     };
   }
@@ -302,6 +329,97 @@ export function createStatefulMockRuntime({
       });
       await store.save(namespace, confirmationState);
       pendingJoinConfirmations.delete(command.commandId);
+      resolveConfirmation(finalResult);
+    });
+    return confirmation;
+  }
+
+  function scheduleCompleteConfirmation(
+    command: CompleteCharacterCommand,
+    playerId: string,
+  ): Promise<CompleteCharacterResult> {
+    let resolveConfirmation!: (result: CompleteCharacterResult) => void;
+    const confirmation = new Promise<CompleteCharacterResult>((resolve) => {
+      resolveConfirmation = resolve;
+    });
+    pendingCompleteConfirmations.set(command.commandId, confirmation);
+    runtimeExecution.schedule(async () => {
+      const confirmationState = await readState();
+      let finalResult: CompleteCharacterResult;
+      const campaign = confirmationState.campaigns[command.campaignId];
+      const issues = validateCharacterDraft(command.payload);
+      const issuePaths = Object.keys(issues) as Array<keyof typeof issues>;
+
+      if (!campaign || !campaign.memberIds.includes(playerId)) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'character.campaign-unavailable',
+            category: 'notFound',
+            retry: 'never',
+          },
+        };
+      } else if (campaign.characterProgress[playerId]?.hasCharacter) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'character.already-exists',
+            category: 'conflict',
+            retry: 'never',
+          },
+        };
+      } else if (issuePaths.length > 0) {
+        finalResult = {
+          kind: 'rejected',
+          commandId: command.commandId,
+          problem: {
+            code: 'character.validation',
+            category: 'validation',
+            retry: 'never',
+            fieldIssues: issuePaths.map((path) => ({ path, code: 'required' })),
+          },
+        };
+      } else {
+        const confirmedDraft = {
+          name: command.payload.name.trim(),
+          characterClass: command.payload.characterClass,
+          look: command.payload.look.trim(),
+          bond: command.payload.bond.trim(),
+        };
+        campaign.characterProgress = {
+          ...campaign.characterProgress,
+          [playerId]: {
+            hasCharacter: true,
+            character: confirmedDraft,
+          },
+        };
+        const draftKey = characterDraftKey(command.campaignId, playerId);
+        confirmationState.characterDrafts[draftKey] = {
+          draft: confirmedDraft,
+          revision:
+            (confirmationState.characterDrafts[draftKey]?.revision ?? 0) + 1,
+        };
+        confirmationState.position += 1;
+        finalResult = {
+          kind: 'confirmed',
+          commandId: command.commandId,
+          campaignId: command.campaignId,
+          eventIds: [`event-character-completed-${confirmationState.position}`],
+          position: String(confirmationState.position),
+        };
+      }
+
+      confirmationState.completeCharacterResults[command.commandId] = finalResult;
+      delete confirmationState.pendingCharacterCompletions[command.commandId];
+      record({
+        operation: 'completeCharacter',
+        commandId: command.commandId,
+        outcome: finalResult.kind,
+      });
+      await store.save(namespace, confirmationState);
+      pendingCompleteConfirmations.delete(command.commandId);
       resolveConfirmation(finalResult);
     });
     return confirmation;
@@ -563,6 +681,162 @@ export function createStatefulMockRuntime({
           throw new Error('Campaign not found');
         }
         return projectCampaignCenter(campaign, player.playerId);
+      },
+    },
+    character: {
+      async getDraft(campaignId) {
+        const state = await readState();
+        const player = await currentPlayer(state);
+        const campaign = state.campaigns[campaignId];
+        if (!campaign || !player || !campaign.memberIds.includes(player.playerId)) {
+          throw new Error('Character draft unavailable');
+        }
+        const progress = campaign.characterProgress[player.playerId];
+        const stored = state.characterDrafts[
+          characterDraftKey(campaignId, player.playerId)
+        ];
+        if (progress?.hasCharacter && progress.character) {
+          return {
+            campaignId,
+            status: 'completed' as const,
+            draft: progress.character,
+            revision: stored?.revision ?? 1,
+          };
+        }
+        return {
+          campaignId,
+          status: 'draft' as const,
+          draft: stored?.draft ?? createCharacterDraft(),
+          revision: stored?.revision ?? 0,
+        };
+      },
+      async saveDraft(command: SaveCharacterDraftCommand): Promise<SaveCharacterDraftResult> {
+        const state = await readState();
+        const player = await currentPlayer(state);
+        const campaign = state.campaigns[command.campaignId];
+        if (!player || !campaign || !campaign.memberIds.includes(player.playerId)) {
+          return {
+            kind: 'rejected',
+            commandId: command.commandId,
+            problem: {
+              code: 'character.campaign-unavailable',
+              category: 'notFound',
+              retry: 'never',
+            },
+          };
+        }
+        if (campaign.characterProgress[player.playerId]?.hasCharacter) {
+          return {
+            kind: 'rejected',
+            commandId: command.commandId,
+            problem: {
+              code: 'character.already-exists',
+              category: 'conflict',
+              retry: 'never',
+            },
+          };
+        }
+
+        const draftKey = characterDraftKey(command.campaignId, player.playerId);
+        const previous = state.characterDrafts[draftKey];
+        const revision = (previous?.revision ?? 0) + 1;
+        state.characterDrafts[draftKey] = {
+          draft: {
+            name: command.payload.name,
+            characterClass: command.payload.characterClass,
+            look: command.payload.look,
+            bond: command.payload.bond,
+          },
+          revision,
+        };
+        record({
+          operation: 'saveCharacterDraft',
+          commandId: command.commandId,
+          outcome: 'confirmed',
+        });
+        await store.save(namespace, state);
+        return {
+          kind: 'confirmed',
+          commandId: command.commandId,
+          campaignId: command.campaignId,
+          revision,
+          eventIds: [],
+          position: String(state.position),
+        };
+      },
+      async complete(command) {
+        const savedState = await readState();
+        const previous = savedState.completeCharacterResults[command.commandId];
+        if (previous) return previous;
+        const pending = pendingCompleteCommands.get(command.commandId);
+        if (pending) return pending;
+
+        let resolveCommand!: (result: CompleteCharacterResult) => void;
+        const commandResult = new Promise<CompleteCharacterResult>((resolve) => {
+          resolveCommand = resolve;
+        });
+        pendingCompleteCommands.set(command.commandId, commandResult);
+
+        runtimeExecution.schedule(async () => {
+          const state = await readState();
+          const player = await currentPlayer(state);
+          if (!player) {
+            const rejected: CompleteCharacterResult = {
+              kind: 'rejected',
+              commandId: command.commandId,
+              problem: {
+                code: 'access.sign-in-required',
+                category: 'authorization',
+                retry: 'never',
+              },
+            };
+            state.completeCharacterResults[command.commandId] = rejected;
+            record({
+              operation: 'completeCharacter',
+              commandId: command.commandId,
+              outcome: 'rejected',
+            });
+            await store.save(namespace, state);
+            pendingCompleteCommands.delete(command.commandId);
+            resolveCommand(rejected);
+            return;
+          }
+
+          const accepted: CompleteCharacterResult = {
+            kind: 'accepted',
+            commandId: command.commandId,
+          };
+          state.completeCharacterResults[command.commandId] = accepted;
+          state.pendingCharacterCompletions[command.commandId] = {
+            command,
+            playerId: player.playerId,
+          };
+          record({
+            operation: 'completeCharacter',
+            commandId: command.commandId,
+            outcome: 'accepted',
+          });
+          await store.save(namespace, state);
+          void scheduleCompleteConfirmation(command, player.playerId);
+          pendingCompleteCommands.delete(command.commandId);
+          resolveCommand(accepted);
+        });
+
+        return commandResult;
+      },
+      async lookupCompleteCommand(commandId) {
+        const pending = pendingCompleteConfirmations.get(commandId);
+        if (pending) return pending;
+        const state = await readState();
+        const result = state.completeCharacterResults[commandId];
+        const durablePending = state.pendingCharacterCompletions[commandId];
+        if (result?.kind === 'accepted' && durablePending) {
+          return scheduleCompleteConfirmation(
+            durablePending.command,
+            durablePending.playerId,
+          );
+        }
+        return result ?? { kind: 'unknown' as const };
       },
     },
     navigation: {

@@ -58,6 +58,14 @@ export function createScenarioHarness(options: RuntimeOptions): ScenarioHarness 
         ) {
           throw new Error('Expected checkpoint was not reached: player-joined');
         }
+        if (
+          checkpoints.includes('character-completed') &&
+          !trace.some(
+            (entry) => entry.operation === 'completeCharacter' && entry.outcome === 'confirmed',
+          )
+        ) {
+          throw new Error('Expected checkpoint was not reached: character-completed');
+        }
       },
     },
   };

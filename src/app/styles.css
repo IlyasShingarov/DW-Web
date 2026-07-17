@@ -399,6 +399,21 @@ h2 { font-size: 25px; }
   color: var(--dw-color-text);
   background: var(--dw-color-surface);
 }
+.character-form {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+.character-form .consequence {
+  color: var(--dw-color-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.character-sheet {
+  display: grid;
+  gap: 12px;
+  margin: 24px 0;
+}
 .join-card .button,
 .character-entry .button {
   margin-top: 8px;

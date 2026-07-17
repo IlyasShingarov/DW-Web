@@ -16,7 +16,9 @@ async function openJoinJourney(page: Page, storageKey: string) {
   await page.goto(`/join/${JOIN_INVITE_IDS.shortCode}?storage=${storageKey}`);
 }
 
-test('invited player joins by code and reaches character entry', async ({ page }, testInfo) => {
+test('invited player joins, creates a character, continues after reload, and completes', async ({
+  page,
+}, testInfo) => {
   const storageKey = `join-${testInfo.project.name}-${Date.now()}`;
   await openJoinJourney(page, storageKey);
 
@@ -52,6 +54,31 @@ test('invited player joins by code and reaches character entry', async ({ page }
   await expectAccessible(page);
   if (testInfo.project.name === 'chromium') {
     await expect(page).toHaveScreenshot('invite-character-entry.png', {
+      animations: 'disabled',
+      fullPage: true,
+      maxDiffPixelRatio: 0.02,
+    });
+  }
+
+  await page.getByLabel('Имя персонажа').fill('Эйра');
+  await page.getByLabel('Класс').selectOption('wizard');
+  await page.getByLabel('Облик').fill('Внимательный взгляд');
+  await page.reload();
+
+  await expect(page.getByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+  await expect(page.getByLabel('Имя персонажа')).toHaveValue('Эйра');
+  await expect(page.getByLabel('Облик')).toHaveValue('Внимательный взгляд');
+  await expect(page.getByText(/Черновик восстановлен/)).toBeVisible();
+
+  await page.getByLabel('Что привело вас в историю?').fill('Долг перед старым другом');
+  await page.getByRole('button', { name: 'Завершить персонажа' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+  await expect(page.getByText(/Персонаж Эйра · Волшебница/)).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/campaigns/${JOIN_INVITE_IDS.campaignId}$`));
+  await expectAccessible(page);
+  if (testInfo.project.name === 'chromium') {
+    await expect(page).toHaveScreenshot('invite-character-completed.png', {
       animations: 'disabled',
       fullPage: true,
       maxDiffPixelRatio: 0.02,

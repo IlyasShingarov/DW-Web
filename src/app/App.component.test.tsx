@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { App } from './App';
@@ -377,5 +377,119 @@ describe('invitation join UI seam', () => {
     expect(await repositories.campaignCreationDrafts.load('player-owner')).toMatchObject({
       draft: { name: 'Черновик владельца' },
     });
+  });
+});
+
+describe('character creation UI seam', () => {
+  beforeEach(() => window.history.replaceState(null, '', '/'));
+
+  async function reachCharacterEntry(harness = createJoinHarness()) {
+    const user = userEvent.setup();
+    const repositories = new MemoryFrontendRepositories();
+    window.history.replaceState(null, '', `/join/${JOIN_INVITE_IDS.shortCode}`);
+    render(
+      <App
+        runtime={harness.runtime}
+        repositories={repositories}
+        identities={[...joinIdentities]}
+      />,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Продолжить со входом' }));
+    await user.click(await screen.findByRole('button', { name: 'Войти как Марина' }));
+    await user.click(await screen.findByRole('button', { name: 'Подтвердить присоединение' }));
+    await harness.control.runUntilIdle();
+    expect(await screen.findByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+    return { user, harness, repositories };
+  }
+
+  it('validates fields, completes a character, and shows confirmed progress', async () => {
+    const { user, harness } = await reachCharacterEntry();
+
+    await user.click(screen.getByRole('button', { name: 'Завершить персонажа' }));
+    expect(screen.getByText('Введите имя персонажа')).toBeVisible();
+    expect(screen.getByText('Опишите облик персонажа')).toBeVisible();
+    expect(screen.getByText('Укажите, что привело персонажа в историю')).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText('Имя персонажа'), {
+      target: { value: 'Эйра' },
+    });
+    fireEvent.change(screen.getByLabelText('Класс'), {
+      target: { value: 'wizard' },
+    });
+    fireEvent.change(screen.getByLabelText('Облик'), {
+      target: { value: 'Внимательный взгляд' },
+    });
+    fireEvent.change(screen.getByLabelText('Что привело вас в историю?'), {
+      target: { value: 'Долг перед старым другом' },
+    });
+    expect(screen.getByLabelText('Имя персонажа')).toHaveValue('Эйра');
+    await user.click(screen.getByRole('button', { name: 'Завершить персонажа' }));
+    await harness.control.runUntilIdle();
+
+    expect(await screen.findByRole('heading', { name: 'Тени над Дорвилем' })).toBeVisible();
+    expect(screen.getByText(/Персонаж Эйра · Волшебница/)).toBeVisible();
+    expect(window.location.pathname).toBe(`/campaigns/${JOIN_INVITE_IDS.campaignId}`);
+  });
+
+  it('restores a local character draft after reload', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const runId = 'character-ui-reload';
+    const repositories = new MemoryFrontendRepositories();
+    const first = createStatefulMockRuntime({
+      manifest: joinByInvitationScenario(),
+      runId,
+      store,
+    });
+    await first.access.signInMock({ identityId: 'invitee' });
+    const joinId = 'join-reload';
+    await first.campaigns.joinCampaign({
+      commandId: joinId,
+      inviteRef: JOIN_INVITE_IDS.shortCode,
+    });
+    await first.campaigns.lookupJoinCommand(joinId);
+
+    window.history.replaceState(
+      null,
+      '',
+      `/campaigns/${JOIN_INVITE_IDS.campaignId}/character`,
+    );
+    const firstView = render(
+      <App
+        runtime={first}
+        repositories={repositories}
+        identities={[...joinIdentities]}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Имя персонажа'), {
+      target: { value: 'Эйра' },
+    });
+    fireEvent.change(screen.getByLabelText('Облик'), {
+      target: { value: 'Дорожный плащ' },
+    });
+    firstView.unmount();
+
+    const second = createStatefulMockRuntime({
+      manifest: joinByInvitationScenario(),
+      runId,
+      store,
+    });
+    window.history.replaceState(
+      null,
+      '',
+      `/campaigns/${JOIN_INVITE_IDS.campaignId}/character`,
+    );
+    render(
+      <App
+        runtime={second}
+        repositories={repositories}
+        identities={[...joinIdentities]}
+      />,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+    expect(screen.getByLabelText('Имя персонажа')).toHaveValue('Эйра');
+    expect(screen.getByLabelText('Облик')).toHaveValue('Дорожный плащ');
+    expect(screen.getByText(/Черновик восстановлен/)).toBeVisible();
   });
 });

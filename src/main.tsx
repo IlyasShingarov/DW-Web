@@ -11,7 +11,12 @@ import { createStatefulMockRuntime } from './app/runtime/statefulMockRuntime';
 import './app/styles.css';
 
 const params = new URLSearchParams(window.location.search);
-const storageKey = params.get('storage') ?? 'local-browser';
+const storageFromQuery = params.get('storage');
+if (storageFromQuery) {
+  window.sessionStorage.setItem('dw-storage', storageFromQuery);
+}
+const storageKey =
+  storageFromQuery ?? window.sessionStorage.getItem('dw-storage') ?? 'local-browser';
 const journey = window.localStorage.getItem('dw-journey') ?? params.get('journey');
 
 const joinIdentities: MockIdentityOption[] = [

@@ -1,11 +1,14 @@
 import type {
   CampaignCenter,
+  CompleteCharacterCommand,
+  CompleteCharacterResult,
   CreateCampaignCommand,
   CreateCampaignResult,
   CurrentPlayer,
   JoinCampaignCommand,
   JoinCampaignResult,
 } from './contracts';
+import type { CharacterDraft } from '../model/characterDraft';
 import type { InvitationSeed } from './scenarios';
 import Dexie, { type EntityTable } from 'dexie';
 
@@ -14,14 +17,23 @@ export type RuntimeState = {
   players: Record<string, CurrentPlayer>;
   campaigns: Record<string, CampaignCenter>;
   invitations: Record<string, InvitationSeed>;
+  characterDrafts: Record<string, {
+    draft: CharacterDraft;
+    revision: number;
+  }>;
   commandResults: Record<string, CreateCampaignResult>;
   joinCommandResults: Record<string, JoinCampaignResult>;
+  completeCharacterResults: Record<string, CompleteCharacterResult>;
   pendingCampaignCreations: Record<string, {
     command: CreateCampaignCommand;
     playerId: string;
   }>;
   pendingJoins: Record<string, {
     command: JoinCampaignCommand;
+    playerId: string;
+  }>;
+  pendingCharacterCompletions: Record<string, {
+    command: CompleteCharacterCommand;
     playerId: string;
   }>;
   position: number;
@@ -82,9 +94,12 @@ function normalizeRuntimeState(state: RuntimeState): RuntimeState {
   return {
     ...state,
     invitations: state.invitations ?? {},
+    characterDrafts: state.characterDrafts ?? {},
     joinCommandResults: state.joinCommandResults ?? {},
+    completeCharacterResults: state.completeCharacterResults ?? {},
     pendingCampaignCreations: state.pendingCampaignCreations ?? {},
     pendingJoins: state.pendingJoins ?? {},
+    pendingCharacterCompletions: state.pendingCharacterCompletions ?? {},
   };
 }
 
@@ -107,12 +122,19 @@ export function createEmptyRuntimeState(initial: {
         [normalizeInviteRef(invitation.inviteRef), invitation],
       ]),
     ),
+    characterDrafts: {},
     commandResults: {},
     joinCommandResults: {},
+    completeCharacterResults: {},
     pendingCampaignCreations: {},
     pendingJoins: {},
+    pendingCharacterCompletions: {},
     position: 0,
   };
+}
+
+export function characterDraftKey(campaignId: string, playerId: string): string {
+  return `${campaignId}:${playerId}`;
 }
 
 export function normalizeInviteRef(inviteRef: string): string {

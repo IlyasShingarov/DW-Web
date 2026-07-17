@@ -8,6 +8,7 @@ import {
   useEffect,
   useLayoutEffect,
   useId,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -16,6 +17,14 @@ import {
   type CampaignDraftIssues,
   validateCampaignDraft,
 } from './model/campaignDraft';
+import {
+  CHARACTER_CLASS_OPTIONS,
+  characterClassLabel,
+  createCharacterDraft,
+  type CharacterDraft,
+  type CharacterDraftIssues,
+  validateCharacterDraft,
+} from './model/characterDraft';
 import type {
   CampaignCenter,
   CurrentPlayer,
@@ -24,7 +33,9 @@ import type {
 } from './runtime/contracts';
 import {
   createCampaignDraftRecord,
+  createCharacterDraftRecord,
   createPendingCampaignCommand,
+  createPendingCharacterCommand,
   type FrontendRepositories,
 } from './repositories/localRepositories';
 
@@ -159,10 +170,9 @@ export function App({
       location.pathname === '/sign-in' ||
       joinMatch
     ) return;
-    if (
-      !/^\/campaigns\/[^/]+$/.test(location.pathname) &&
-      !characterMatch
-    ) return;
+    // Character creation is an interruptible nested task: stay on /character while drafting.
+    if (characterMatch) return;
+    if (!/^\/campaigns\/[^/]+$/.test(location.pathname)) return;
     let active = true;
     void runtime.navigation.getCanonicalRoute().then((canonicalRoute) => {
       if (!active) return;
@@ -219,6 +229,7 @@ export function App({
     content = (
       <CharacterEntryPage
         runtime={runtime}
+        repositories={repositories}
         campaignId={characterMatch[1]}
         player={player}
         navigate={navigate}
@@ -230,6 +241,7 @@ export function App({
         runtime={runtime}
         campaignId={location.pathname.slice('/campaigns/'.length)}
         player={player}
+        navigate={navigate}
       />
     );
   } else {
@@ -660,9 +672,9 @@ function Step({ active, done, number, label }: { active: boolean; done: boolean;
 
 function Field({ label, issue, children }: { label: string; issue?: string; children: ReactElement }) {
   const issueId = useId();
-  const control = issue
-    ? cloneElement(children, { 'aria-describedby': issueId } as Record<string, string>)
-    : children;
+  const control = cloneElement(children, {
+    ...(issue ? { 'aria-describedby': issueId, 'aria-invalid': true } : { 'aria-invalid': false }),
+  } as Record<string, string | boolean>);
   return <div className="field"><label><span>{label}</span>{control}</label>{issue && <small id={issueId} className="field-error">{issue}</small>}</div>;
 }
 
@@ -885,27 +897,232 @@ function invitationProblemMessage(code: string): string {
 
 function CharacterEntryPage({
   runtime,
+  repositories,
   campaignId,
   player,
   navigate,
 }: {
   runtime: FrontendRuntime;
+  repositories: FrontendRepositories;
   campaignId: string;
   player: CurrentPlayer;
   navigate: Navigate;
 }) {
   const [campaign, setCampaign] = useState<CampaignCenter | null>();
+  const [draft, setDraft] = useState<CharacterDraft>(createCharacterDraft);
+  const [issues, setIssues] = useState<CharacterDraftIssues>({});
+  const [commandId, setCommandId] = useState<string>(() => crypto.randomUUID());
+  const [commandState, setCommandState] = useState<
+    'draft' | 'submitting' | 'accepted' | 'rejected' | 'outcome-unknown' | 'completed'
+  >('draft');
+  const [ready, setReady] = useState(false);
+  const [storageProblem, setStorageProblem] = useState(false);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const heading = document.querySelector<HTMLElement>('main h1');
+    heading?.setAttribute('tabindex', '-1');
+    heading?.focus();
+  }, [ready, commandState]);
 
   useEffect(() => {
     let active = true;
-    void runtime.campaignCenter.getCampaignCenter(campaignId).then(
-      (value) => active && setCampaign(value),
-      () => active && setCampaign(null),
-    );
-    return () => { active = false; };
-  }, [campaignId, runtime]);
+    void (async () => {
+      try {
+        const [center, remoteDraft, localRecord, pending] = await Promise.all([
+          runtime.campaignCenter.getCampaignCenter(campaignId),
+          runtime.character.getDraft(campaignId),
+          repositories.characterDrafts.load(player.playerId, campaignId),
+          repositories.pendingCharacterCommands.load(player.playerId, campaignId),
+        ]);
+        if (!active) return;
+        setCampaign(center);
 
-  if (campaign === undefined) return <div className="boot-state" role="status">Открываем точку зрения участника…</div>;
+        if (remoteDraft.status === 'completed') {
+          setDraft(remoteDraft.draft);
+          setCommandState('completed');
+          setReady(true);
+          return;
+        }
+
+        const restoredDraft =
+          remoteDraft.revision > 0 ? remoteDraft.draft : localRecord?.draft ?? remoteDraft.draft;
+        const restoredCommandId =
+          pending?.commandId ?? localRecord?.commandId ?? crypto.randomUUID();
+        setDraft(restoredDraft);
+        setCommandId(restoredCommandId);
+
+        if (!localRecord || remoteDraft.revision > 0) {
+          await repositories.characterDrafts.save(
+            createCharacterDraftRecord(
+              player.playerId,
+              campaignId,
+              restoredCommandId,
+              restoredDraft,
+            ),
+          );
+        }
+        if (remoteDraft.revision === 0 && (localRecord?.draft.name.trim() || localRecord?.draft.look.trim() || localRecord?.draft.bond.trim())) {
+          await runtime.character.saveDraft({
+            commandId: crypto.randomUUID(),
+            campaignId,
+            payload: restoredDraft,
+          });
+        }
+
+        if (pending) {
+          setCommandState(pending.state);
+          const result = await runtime.character.lookupCompleteCommand(pending.commandId);
+          if (!active) return;
+          if (result.kind === 'confirmed') {
+            await Promise.all([
+              repositories.characterDrafts.remove(player.playerId, campaignId),
+              repositories.pendingCharacterCommands.remove(player.playerId, campaignId),
+            ]);
+            setCommandState('completed');
+            navigate(`/campaigns/${campaignId}`, { replace: true });
+            return;
+          }
+          if (result.kind === 'rejected') {
+            const nextCommandId = crypto.randomUUID();
+            await repositories.pendingCharacterCommands.remove(player.playerId, campaignId);
+            await repositories.characterDrafts.save(
+              createCharacterDraftRecord(
+                player.playerId,
+                campaignId,
+                nextCommandId,
+                restoredDraft,
+              ),
+            );
+            setCommandId(nextCommandId);
+            setCommandState('rejected');
+          } else if (result.kind === 'accepted') {
+            setCommandState('accepted');
+          } else {
+            setCommandState('outcome-unknown');
+          }
+        } else if (localRecord?.draft.name || localRecord?.draft.look || localRecord?.draft.bond) {
+          setDraftNotice('Черновик восстановлен. Можно продолжить с того же места.');
+        }
+      } catch {
+        if (active) setCampaign(null);
+      } finally {
+        if (active) setReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [campaignId, navigate, player.playerId, repositories, runtime]);
+
+  function update<K extends keyof CharacterDraft>(field: K, value: CharacterDraft[K]) {
+    const next = { ...draft, [field]: value };
+    setDraft(next);
+    setDraftNotice(null);
+    void repositories.characterDrafts
+      .save(createCharacterDraftRecord(player.playerId, campaignId, commandId, next))
+      .catch(() => setStorageProblem(true));
+    void runtime.character
+      .saveDraft({
+        commandId: crypto.randomUUID(),
+        campaignId,
+        payload: next,
+      })
+      .catch(() => undefined);
+    setIssues((current) => ({ ...current, [field]: undefined }));
+  }
+
+  async function syncDraft(next: CharacterDraft = draft) {
+    await runtime.character.saveDraft({
+      commandId: crypto.randomUUID(),
+      campaignId,
+      payload: next,
+    });
+  }
+
+  async function submitCharacter(event: FormEvent) {
+    event.preventDefault();
+    if (
+      storageProblem ||
+      commandState === 'submitting' ||
+      commandState === 'accepted' ||
+      commandState === 'outcome-unknown' ||
+      commandState === 'completed'
+    ) {
+      return;
+    }
+
+    const nextIssues = validateCharacterDraft(draft);
+    setIssues(nextIssues);
+    if (Object.keys(nextIssues).length > 0) {
+      focusFirstInvalid();
+      return;
+    }
+
+    setCommandState('submitting');
+    await syncDraft(draft);
+    await repositories.pendingCharacterCommands.save(
+      createPendingCharacterCommand(player.playerId, campaignId, commandId, 'submitting'),
+    );
+
+    let result = await runtime.character.complete({
+      commandId,
+      campaignId,
+      payload: draft,
+    });
+    if (result.kind === 'accepted') {
+      setCommandState('accepted');
+      await repositories.pendingCharacterCommands.save(
+        createPendingCharacterCommand(player.playerId, campaignId, commandId, 'accepted'),
+      );
+      const lookedUp = await runtime.character.lookupCompleteCommand(commandId);
+      if (lookedUp.kind === 'unknown') {
+        setCommandState('outcome-unknown');
+        return;
+      }
+      result = lookedUp;
+    }
+
+    if (result.kind === 'confirmed') {
+      await Promise.all([
+        repositories.characterDrafts.remove(player.playerId, campaignId),
+        repositories.pendingCharacterCommands.remove(player.playerId, campaignId),
+      ]);
+      setCommandState('completed');
+      navigate(`/campaigns/${campaignId}`, { replace: true });
+      return;
+    }
+
+    if (result.kind === 'rejected') {
+      const nextCommandId = crypto.randomUUID();
+      await repositories.pendingCharacterCommands.remove(player.playerId, campaignId);
+      await repositories.characterDrafts.save(
+        createCharacterDraftRecord(player.playerId, campaignId, nextCommandId, draft),
+      );
+      setCommandId(nextCommandId);
+      setCommandState('rejected');
+      if (result.problem.fieldIssues?.length) {
+        const fieldIssues: CharacterDraftIssues = {};
+        for (const issue of result.problem.fieldIssues) {
+          if (issue.path in draft) {
+            fieldIssues[issue.path as keyof CharacterDraft] =
+              validateCharacterDraft(draft)[issue.path as keyof CharacterDraft];
+          }
+        }
+        setIssues(fieldIssues);
+      }
+      return;
+    }
+
+    setCommandState('outcome-unknown');
+  }
+
+  if (!ready || campaign === undefined) {
+    return <div className="boot-state" role="status">Открываем точку зрения участника…</div>;
+  }
   if (campaign === null) {
     return (
       <section className="page-card narrow">
@@ -915,6 +1132,31 @@ function CharacterEntryPage({
       </section>
     );
   }
+
+  if (commandState === 'completed') {
+    return (
+      <section className="page-card narrow character-entry">
+        <p className="eyebrow">Подтверждённый персонаж</p>
+        <h1>{draft.name}</h1>
+        <p className="lead">
+          Персонаж завершён и сохранён в подтверждённом состоянии кампании «{campaign.name}».
+        </p>
+        <dl className="character-sheet">
+          <Review label="Класс" value={characterClassLabel(draft.characterClass)} />
+          <Review label="Облик" value={draft.look} />
+          <Review label="Связь" value={draft.bond} />
+        </dl>
+        <AppLink to={`/campaigns/${campaignId}`} navigate={navigate} className="button primary">
+          Открыть центр кампании
+        </AppLink>
+      </section>
+    );
+  }
+
+  const busy =
+    commandState === 'submitting' ||
+    commandState === 'accepted' ||
+    commandState === 'outcome-unknown';
 
   return (
     <section className="page-card narrow character-entry">
@@ -929,12 +1171,101 @@ function CharacterEntryPage({
         <div><span>Владелец</span><strong>{campaign.ownerDisplayName}</strong></div>
         <div><span>Участников</span><strong>{campaign.memberIds.length} из {campaign.maxPlayers}</strong></div>
       </div>
-      <p className="next-slice-note">
-        Полное создание персонажа появится в следующем production-срезе.
-      </p>
-      <AppLink to={`/campaigns/${campaignId}`} navigate={navigate} className="button secondary">
-        Открыть центр кампании
-      </AppLink>
+      {draftNotice && (
+        <div className="command-state accepted" role="status">{draftNotice}</div>
+      )}
+      {storageProblem && (
+        <div className="command-state rejected" role="alert">
+          Локальное сохранение черновика недоступно. Подтверждённые данные runtime всё ещё читаются.
+        </div>
+      )}
+      {commandState === 'submitting' && (
+        <div className="command-state pending" role="status">
+          Завершаем персонажа и ждём подтверждения runtime…
+        </div>
+      )}
+      {commandState === 'accepted' && (
+        <div className="command-state accepted" role="status">
+          Команда принята. Ждём подтверждённое событие…
+        </div>
+      )}
+      {commandState === 'rejected' && (
+        <div className="command-state rejected" role="alert">
+          <strong>Персонажа сейчас завершить не удалось.</strong> Черновик сохранён — исправьте поля и повторите.
+        </div>
+      )}
+      {commandState === 'outcome-unknown' && (
+        <div className="command-state rejected" role="alert">
+          <strong>Исход команды пока неизвестен.</strong> Перезагрузите страницу, чтобы снова проверить подтверждение.
+        </div>
+      )}
+        <form
+          className="character-form"
+          onSubmit={(event) => void submitCharacter(event)}
+          onBlur={() => {
+            void syncDraft(draftRef.current).catch(() => undefined);
+          }}
+        >
+        <Field label="Имя персонажа" issue={issues.name}>
+          <input
+            autoFocus
+            value={draft.name}
+            onChange={(event) => update('name', event.target.value)}
+            aria-invalid={Boolean(issues.name)}
+            disabled={busy}
+          />
+        </Field>
+        <Field label="Класс" issue={issues.characterClass}>
+          <select
+            value={draft.characterClass}
+            onChange={(event) =>
+              update('characterClass', event.target.value as CharacterDraft['characterClass'])
+            }
+            aria-invalid={Boolean(issues.characterClass)}
+            disabled={busy}
+          >
+            {CHARACTER_CLASS_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Облик" issue={issues.look}>
+          <input
+            value={draft.look}
+            onChange={(event) => update('look', event.target.value)}
+            aria-invalid={Boolean(issues.look)}
+            disabled={busy}
+          />
+        </Field>
+        <Field label="Что привело вас в историю?" issue={issues.bond}>
+          <textarea
+            rows={3}
+            value={draft.bond}
+            onChange={(event) => update('bond', event.target.value)}
+            aria-invalid={Boolean(issues.bond)}
+            disabled={busy}
+          />
+        </Field>
+        <p className="consequence">
+          Черновик сохраняется для вас и этой кампании. Завершение создаёт подтверждённое состояние персонажа.
+        </p>
+        <FormActions>
+          <AppLink
+            to={`/campaigns/${campaignId}`}
+            navigate={navigate}
+            className="button secondary"
+          >
+            Открыть центр кампании
+          </AppLink>
+          <button className="button primary" type="submit" disabled={storageProblem || busy}>
+            {commandState === 'submitting' || commandState === 'accepted'
+              ? 'Завершаем…'
+              : 'Завершить персонажа'}
+          </button>
+        </FormActions>
+      </form>
     </section>
   );
 }
@@ -943,10 +1274,12 @@ function CampaignCenterPage({
   runtime,
   campaignId,
   player,
+  navigate,
 }: {
   runtime: FrontendRuntime;
   campaignId: string;
   player: CurrentPlayer;
+  navigate: Navigate;
 }) {
   const [campaign, setCampaign] = useState<CampaignCenter | null>();
 
@@ -971,6 +1304,9 @@ function CampaignCenterPage({
 
   const isOwner = campaign.ownerId === player.playerId;
   const invitation = campaign.invitations[0];
+  const ownProgress = campaign.characterProgress[player.playerId];
+  const hasCharacter = Boolean(ownProgress?.hasCharacter);
+  const canCreateCharacter = campaign.capabilities.canCreateCharacter && !hasCharacter;
 
   return (
     <section className="campaign-center">
@@ -999,16 +1335,30 @@ function CampaignCenterPage({
       <div className="center-grid">
         <article className="center-primary">
           <p className="card-kicker">Следующий шаг</p>
-          <h2>Соберите героев</h2>
+          <h2>{hasCharacter ? 'Соберите группу' : 'Соберите героев'}</h2>
           <p>
-            Создайте своего персонажа или пригласите игроков. Владелец кампании
-            остаётся участником группы.
+            {hasCharacter
+              ? `Ваш персонаж ${ownProgress?.character?.name ?? ''} готов. Пригласите игроков или дождитесь лобби.`
+              : 'Создайте своего персонажа или пригласите игроков. Владелец кампании остаётся участником группы.'}
           </p>
           <ol className="prep-checklist">
             <li className="done">Кампания подтверждена runtime</li>
-            <li>Создать персонажа</li>
+            <li className={hasCharacter ? 'done' : undefined}>
+              {hasCharacter
+                ? `Персонаж ${ownProgress?.character?.name} · ${characterClassLabel(ownProgress!.character!.characterClass)}`
+                : 'Создать персонажа'}
+            </li>
             <li className={invitation ? 'done' : undefined}>Пригласить игроков</li>
           </ol>
+          {!canCreateCharacter ? null : (
+            <AppLink
+              to={`/campaigns/${campaignId}/character`}
+              navigate={navigate}
+              className="button primary"
+            >
+              Создать персонажа
+            </AppLink>
+          )}
           {invitation && (
             <div className="invite-share" aria-label="Действующее приглашение">
               <p className="card-kicker">Приглашение</p>
@@ -1016,9 +1366,6 @@ function CampaignCenterPage({
               <p>Ссылка <code>{invitation.linkPath}</code></p>
             </div>
           )}
-          <p className="next-slice-note">
-            Создание персонажа появится в следующем production-срезе.
-          </p>
         </article>
         <aside className="campaign-facts">
           <h2>О кампании</h2>

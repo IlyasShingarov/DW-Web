@@ -129,4 +129,36 @@ describe('production shell browser component', () => {
     await expectNoAxeViolations({ skipColorContrast: true });
     await expect.element(page.getByRole('main')).toMatchScreenshot('invitation-preview');
   });
+
+  it('keeps character creation accessible and visually stable', async () => {
+    const runtime = createStatefulMockRuntime({
+      manifest: joinByInvitationScenario(),
+      runId: crypto.randomUUID(),
+      store: new MemoryRuntimeStateStore(),
+    });
+    await runtime.access.signInMock({ identityId: 'invitee' });
+    const joinId = 'browser-character';
+    await runtime.campaigns.joinCampaign({
+      commandId: joinId,
+      inviteRef: JOIN_INVITE_IDS.shortCode,
+    });
+    await runtime.campaigns.lookupJoinCommand(joinId);
+    window.history.replaceState(
+      null,
+      '',
+      `/campaigns/${JOIN_INVITE_IDS.campaignId}/character`,
+    );
+    root.render(
+      <App
+        runtime={runtime}
+        repositories={new MemoryFrontendRepositories()}
+        identities={joinIdentities}
+      />,
+    );
+
+    await expect.element(page.getByRole('heading', { name: 'Создание персонажа' })).toBeVisible();
+    await expect.element(page.getByLabelText('Имя персонажа')).toBeVisible();
+    await expectNoAxeViolations({ skipColorContrast: true });
+    await expect.element(page.getByRole('main')).toMatchScreenshot('character-creation');
+  });
 });

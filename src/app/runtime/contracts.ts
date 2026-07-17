@@ -1,4 +1,5 @@
 import type { CampaignDraft } from '../model/campaignDraft';
+import type { CharacterDraft } from '../model/characterDraft';
 
 export type CurrentPlayer = {
   playerId: string;
@@ -121,13 +122,75 @@ export type CampaignCenter = CampaignSummary & {
     shortCode: string;
     linkPath: string;
   }>;
-  characterProgress: Record<string, { hasCharacter: boolean }>;
+  characterProgress: Record<
+    string,
+    {
+      hasCharacter: boolean;
+      character?: ConfirmedCharacter;
+    }
+  >;
   capabilities: {
     canCreateCharacter: boolean;
     canManageInvitations: boolean;
   };
 };
 
+export type ConfirmedCharacter = {
+  name: string;
+  characterClass: CharacterDraft['characterClass'];
+  look: string;
+  bond: string;
+};
+
+export type CharacterDraftView = {
+  campaignId: string;
+  status: 'draft' | 'completed';
+  draft: CharacterDraft;
+  revision: number;
+};
+
+export type SaveCharacterDraftCommand = {
+  commandId: string;
+  campaignId: string;
+  payload: CharacterDraft;
+};
+
+export type SaveCharacterDraftResult =
+  | { kind: 'accepted'; commandId: string }
+  | {
+      kind: 'confirmed';
+      commandId: string;
+      campaignId: string;
+      revision: number;
+      eventIds: string[];
+      position: string;
+    }
+  | {
+      kind: 'rejected';
+      commandId: string;
+      problem: FrontendProblem;
+    };
+
+export type CompleteCharacterCommand = {
+  commandId: string;
+  campaignId: string;
+  payload: CharacterDraft;
+};
+
+export type CompleteCharacterResult =
+  | { kind: 'accepted'; commandId: string }
+  | {
+      kind: 'confirmed';
+      commandId: string;
+      campaignId: string;
+      eventIds: string[];
+      position: string;
+    }
+  | {
+      kind: 'rejected';
+      commandId: string;
+      problem: FrontendProblem;
+    };
 export interface AccessPort {
   getCurrentPlayer(): Promise<CurrentPlayer | null>;
   signInMock(input: { identityId: string }): Promise<CurrentPlayer>;
@@ -147,6 +210,15 @@ export interface CampaignCenterPort {
   getCampaignCenter(campaignId: string): Promise<CampaignCenter>;
 }
 
+export interface CharacterPort {
+  getDraft(campaignId: string): Promise<CharacterDraftView>;
+  saveDraft(command: SaveCharacterDraftCommand): Promise<SaveCharacterDraftResult>;
+  complete(command: CompleteCharacterCommand): Promise<CompleteCharacterResult>;
+  lookupCompleteCommand(
+    commandId: string,
+  ): Promise<CompleteCharacterResult | { kind: 'unknown' }>;
+}
+
 export interface NavigationPort {
   getCanonicalRoute(): Promise<string>;
 }
@@ -162,5 +234,6 @@ export type FrontendRuntime = {
   access: AccessPort;
   campaigns: CampaignDiscoveryPort;
   campaignCenter: CampaignCenterPort;
+  character: CharacterPort;
   navigation: NavigationPort;
 };
