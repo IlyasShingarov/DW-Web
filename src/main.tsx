@@ -82,8 +82,14 @@ const runtime = createStatefulMockRuntime({
   manifest,
   runId: storageKey,
   store: new IndexedDbRuntimeStateStore(`dwengine-mock-runtime-${storageKey}`),
+  enableTestControl: Boolean(journey || storageFromQuery || scenarioFromStorage),
 });
 const repositories = new IndexedDbFrontendRepositories(`dwengine-frontend-${storageKey}`);
+
+if (runtime.__testControl) {
+  (window as Window & { __dwTestControl?: typeof runtime.__testControl }).__dwTestControl =
+    runtime.__testControl;
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

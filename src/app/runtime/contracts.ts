@@ -262,6 +262,25 @@ export type CharacterSheetView = {
   look: string;
 };
 
+export type PartyMemberView = {
+  playerId: string;
+  displayName: string;
+  characterName: string;
+  classLabel?: string;
+  presence: MockPresenceConnection;
+  ready: boolean;
+  isSpotlight: boolean;
+  stateSignal: string;
+  bonds: string[];
+};
+
+export type PartyView = {
+  members: PartyMemberView[];
+  spotlightCharacterName: string;
+  spotlightNote: string;
+  compactSignal: string;
+};
+
 export type SessionWorkspace = {
   sessionId: string;
   campaignId: string;
@@ -269,6 +288,7 @@ export type SessionWorkspace = {
   sceneTitle: string;
   scene: SceneView;
   character: CharacterSheetView;
+  party: PartyView;
   characterName: string;
   playerDisplayName: string;
   spotlightName: string;

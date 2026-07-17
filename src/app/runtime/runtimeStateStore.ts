@@ -32,6 +32,7 @@ export type RuntimeSession = {
   sceneTitle: string;
   scene?: SceneView;
   characterSheet?: CharacterSheetView;
+  spotlightCharacterName?: string;
   capabilities?: {
     canSubmitIntent: boolean;
   };

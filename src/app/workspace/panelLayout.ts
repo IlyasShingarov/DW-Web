@@ -99,3 +99,15 @@ export function panelShortcutId(key: string): PanelId | null {
   if (!/^[1-7]$/.test(key)) return null;
   return PANEL_ORDER[Number(key) - 1] ?? null;
 }
+
+export const INSPECTOR_PANEL_IDS: Array<Extract<PanelId, 'character' | 'party' | 'scene'>> = [
+  'character',
+  'party',
+  'scene',
+];
+
+export function isInspectorPanelId(
+  panelId: PanelId,
+): panelId is Extract<PanelId, 'character' | 'party' | 'scene'> {
+  return (INSPECTOR_PANEL_IDS as PanelId[]).includes(panelId);
+}

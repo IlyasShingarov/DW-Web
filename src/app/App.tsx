@@ -33,8 +33,10 @@ import type {
   InvitationPreview,
   LobbyView,
   NarrationProgress,
+  PartyMemberView,
   SessionWorkspace,
 } from './runtime/contracts';
+import { presenceLabel } from './runtime/partyView';
 import {
   createCampaignDraftRecord,
   createCharacterDraftRecord,
@@ -48,12 +50,14 @@ import {
   PANEL_LABELS,
   PANEL_ORDER,
   createInitialPanelLayout,
+  isInspectorPanelId,
   panelShortcutId,
   type PanelId,
   type PanelLayoutState,
 } from './workspace/panelLayout';
 import { WorkspaceLayoutAdapter } from './workspace/WorkspaceLayoutAdapter';
 import { CharacterInspector } from './workspace/CharacterInspector';
+import { PartyInspector } from './workspace/PartyInspector';
 import { SceneInspector } from './workspace/SceneInspector';
 
 export type MockIdentityOption = {
@@ -1518,12 +1522,6 @@ function CampaignCenterPage({
   );
 }
 
-function presenceLabel(presence: LobbyView['members'][number]['presence']): string {
-  if (presence === 'online') return 'в сети';
-  if (presence === 'reconnecting') return 'переподключается';
-  return 'не в сети';
-}
-
 function LobbyPage({
   runtime,
   campaignId,
@@ -1795,11 +1793,22 @@ function SessionWorkspacePage({
 
   useEffect(() => {
     let active = true;
-    void runtime.session.getWorkspace(sessionId).then(
-      (value) => active && setWorkspace(value),
-      () => active && setWorkspace(null),
-    );
-    return () => { active = false; };
+    async function refreshWorkspace() {
+      try {
+        const value = await runtime.session.getWorkspace(sessionId);
+        if (active) setWorkspace(value);
+      } catch {
+        if (active) setWorkspace(null);
+      }
+    }
+    void refreshWorkspace();
+    const timer = window.setInterval(() => {
+      void refreshWorkspace();
+    }, 700);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [runtime, sessionId]);
 
   useEffect(() => {
@@ -1868,14 +1877,14 @@ function SessionWorkspacePage({
       if (active) setRepositoryReady(true);
     });
     return () => { active = false; };
-  }, [player.playerId, repositories, runtime, sessionId, workspace]);
+  }, [player.playerId, repositories, runtime, sessionId, workspace?.sessionId]);
 
   useLayoutEffect(() => {
     if (!workspace || !repositoryReady) return;
     const heading = document.querySelector<HTMLElement>('.session-history h1');
     heading?.setAttribute('tabindex', '-1');
     heading?.focus();
-  }, [repositoryReady, workspace]);
+  }, [repositoryReady, workspace?.sessionId]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -1883,16 +1892,13 @@ function SessionWorkspacePage({
       if (target?.matches('input, textarea, [contenteditable="true"]')) return;
       if (event.altKey) {
         const panelId = panelShortcutId(event.key);
-        if (panelId === 'scene' || panelId === 'character') {
+        if (panelId && isInspectorPanelId(panelId)) {
           event.preventDefault();
           openPanelFromLauncher(panelId, launcherButtonRefs.current[panelId] ?? null);
         }
         return;
       }
-      if (
-        event.key === 'Escape' &&
-        (layout.activePanelId === 'scene' || layout.activePanelId === 'character')
-      ) {
+      if (event.key === 'Escape' && layout.activePanelId && isInspectorPanelId(layout.activePanelId)) {
         event.preventDefault();
         layoutAdapterRef.current.setPlacement('docked');
         lastLauncherRef.current?.focus();
@@ -1903,7 +1909,7 @@ function SessionWorkspacePage({
   }, [layout.activePanelId]);
 
   function openPanelFromLauncher(
-    panelId: Extract<PanelId, 'scene' | 'character'>,
+    panelId: Extract<PanelId, 'scene' | 'character' | 'party'>,
     button: HTMLButtonElement | null,
   ) {
     lastLauncherRef.current = button;
@@ -1925,6 +1931,19 @@ function SessionWorkspacePage({
     article.setAttribute('tabindex', '-1');
     article.scrollIntoView?.({ block: 'center' });
     article.focus();
+  }
+
+  function goToPartyMember(member: PartyMemberView) {
+    const historyScroll = document.querySelector('.session-history');
+    const previousTop = historyScroll?.scrollTop ?? 0;
+    if (member.playerId === player.playerId) {
+      openPanelFromLauncher('character', lastLauncherRef.current);
+    } else {
+      openPanelFromLauncher('party', lastLauncherRef.current);
+    }
+    queueMicrotask(() => {
+      if (historyScroll) historyScroll.scrollTop = previousTop;
+    });
   }
 
   function updateIntent(text: string) {
@@ -2021,15 +2040,18 @@ function SessionWorkspacePage({
   const busy = commandState === 'submitting' || commandState === 'accepted' || commandState === 'outcome-unknown';
   const sceneOpen = layout.openPanels.includes('scene');
   const characterOpen = layout.openPanels.includes('character');
-  const inspectorOpen = sceneOpen || characterOpen;
+  const partyOpen = layout.openPanels.includes('party');
+  const inspectorOpen = sceneOpen || characterOpen || partyOpen;
   const activeInspectorId =
-    layout.activePanelId === 'character' || layout.activePanelId === 'scene'
+    layout.activePanelId && isInspectorPanelId(layout.activePanelId)
       ? layout.activePanelId
-      : sceneOpen
-        ? 'scene'
-        : characterOpen
-          ? 'character'
-          : null;
+      : partyOpen
+        ? 'party'
+        : sceneOpen
+          ? 'scene'
+          : characterOpen
+            ? 'character'
+            : null;
 
   return (
     <div className="session-shell">
@@ -2158,7 +2180,12 @@ function SessionWorkspacePage({
             openPanels={layout.openPanels}
             activePanelId={activeInspectorId}
             panelRef={inspectorRef}
-            onSelectPanel={(panelId) => openPanelFromLauncher(panelId as 'scene' | 'character', lastLauncherRef.current)}
+            onSelectPanel={(panelId) =>
+              openPanelFromLauncher(
+                panelId as 'scene' | 'character' | 'party',
+                lastLauncherRef.current,
+              )
+            }
             onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
             onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
             onGoToHistory={goToSceneHistoryAnchor}
@@ -2172,9 +2199,33 @@ function SessionWorkspacePage({
             openPanels={layout.openPanels}
             activePanelId={activeInspectorId}
             panelRef={inspectorRef}
-            onSelectPanel={(panelId) => openPanelFromLauncher(panelId as 'scene' | 'character', lastLauncherRef.current)}
+            onSelectPanel={(panelId) =>
+              openPanelFromLauncher(
+                panelId as 'scene' | 'character' | 'party',
+                lastLauncherRef.current,
+              )
+            }
             onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
             onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
+          />
+        )}
+        {inspectorOpen && activeInspectorId === 'party' && (
+          <PartyInspector
+            party={workspace.party}
+            expanded={layout.expanded}
+            placement={layout.placement}
+            openPanels={layout.openPanels}
+            activePanelId={activeInspectorId}
+            panelRef={inspectorRef}
+            onSelectPanel={(panelId) =>
+              openPanelFromLauncher(
+                panelId as 'scene' | 'character' | 'party',
+                lastLauncherRef.current,
+              )
+            }
+            onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
+            onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
+            onGoToMember={goToPartyMember}
           />
         )}
       </div>
@@ -2182,7 +2233,7 @@ function SessionWorkspacePage({
       <footer className="session-footer">
         <nav aria-label="Панели сессии">
           {PANEL_ORDER.map((panelId) => {
-            const enabled = panelId === 'scene' || panelId === 'character';
+            const enabled = isInspectorPanelId(panelId);
             const isActive = layout.activePanelId === panelId && inspectorOpen;
             return (
               <button
@@ -2195,7 +2246,7 @@ function SessionWorkspacePage({
                 aria-current={isActive ? 'true' : undefined}
                 disabled={!enabled}
                 onClick={(event) => {
-                  if (panelId === 'scene' || panelId === 'character') {
+                  if (isInspectorPanelId(panelId)) {
                     openPanelFromLauncher(panelId, event.currentTarget);
                   }
                 }}
@@ -2206,7 +2257,7 @@ function SessionWorkspacePage({
           })}
         </nav>
         <span>
-          Панели · Alt+1 открывает Персонажа · Alt+3 открывает Сцену · Esc возвращает фокус к кнопке launcher
+          Панели · Alt+1 Персонаж · Alt+2 Группа · Alt+3 Сцена · Esc возвращает фокус к кнопке launcher
         </span>
       </footer>
     </div>

@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import type { SceneView } from '../runtime/contracts';
-import { PANEL_LABELS, type PanelId, type PanelPlacement } from './panelLayout';
+import { PANEL_LABELS, isInspectorPanelId, type PanelId, type PanelPlacement } from './panelLayout';
 
 export function SceneInspector({
   scene,
@@ -25,9 +25,7 @@ export function SceneInspector({
   onToggleExpanded: () => void;
   onGoToHistory: () => void;
 }) {
-  const inspectorTabs = openPanels.filter(
-    (panelId) => panelId === 'character' || panelId === 'scene',
-  );
+  const inspectorTabs = openPanels.filter(isInspectorPanelId);
 
   return (
     <aside

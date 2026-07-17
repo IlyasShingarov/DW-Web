@@ -309,6 +309,24 @@ describe('FrontendRuntime adapter contract', () => {
         hitPoints: { current: 17, max: 19 },
         compactSignal: '17 / 19 ОЗ · 6 опыта',
       },
+      spotlightName: 'Мира',
+      party: {
+        spotlightCharacterName: 'Мира',
+        members: [
+          expect.objectContaining({
+            playerId: 'player-session',
+            characterName: 'Эйра',
+            isSpotlight: false,
+            presence: 'online',
+          }),
+          expect.objectContaining({
+            playerId: 'player-companion',
+            characterName: 'Мира',
+            isSpotlight: true,
+            presence: 'online',
+          }),
+        ],
+      },
     });
 
     const command: SubmitSessionIntentCommand = {
@@ -543,5 +561,91 @@ describe('FrontendRuntime adapter contract', () => {
     });
     await expect(runtime.access.getCurrentPlayer()).resolves.toBeNull();
     await expect(runtime.campaigns.listCampaigns()).resolves.toEqual([]);
+  });
+
+  it('exposes test control for presence and Spotlight without product ports', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const runtime = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario(),
+      runId: 'party-test-control',
+      store,
+      enableTestControl: true,
+    });
+    await runtime.access.signInMock({ identityId: 'session-player' });
+
+    expect(runtime.__testControl).toBeDefined();
+    await runtime.__testControl!.setPresence({
+      campaignId: SEEDED_IDS.campaignId,
+      playerId: 'player-companion',
+      presence: 'offline',
+    });
+    await runtime.__testControl!.setSpotlight({
+      sessionId: SEEDED_IDS.sessionId,
+      characterName: 'Эйра',
+    });
+
+    const workspace = await runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    expect(workspace.spotlightName).toBe('Эйра');
+    expect(workspace.party.members.find((member) => member.playerId === 'player-companion')).toMatchObject({
+      presence: 'offline',
+      isSpotlight: false,
+    });
+    expect(workspace.party.members.find((member) => member.playerId === 'player-session')).toMatchObject({
+      isSpotlight: true,
+      presence: 'online',
+    });
+
+    await expect(
+      runtime.__testControl!.setSpotlight({
+        sessionId: 'missing-session',
+        characterName: 'Мира',
+      }),
+    ).rejects.toThrow('Session unavailable');
+  });
+
+  it('projects party scene fallbacks from title when session scene is absent', async () => {
+    const store = new MemoryRuntimeStateStore();
+    const runId = 'party-scene-fallback';
+    const namespace = `first-confirmed-event:v1:${runId}`;
+    const runtimeSeed = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario(),
+      runId,
+      store,
+      enableTestControl: true,
+    });
+    await runtimeSeed.access.signInMock({ identityId: 'session-player' });
+    await runtimeSeed.session.getWorkspace(SEEDED_IDS.sessionId);
+
+    const state = await store.load(namespace);
+    expect(state).toBeTruthy();
+    state!.sessions[SEEDED_IDS.sessionId] = {
+      ...state!.sessions[SEEDED_IDS.sessionId],
+      scene: undefined,
+      characterSheet: undefined,
+      sceneTitle: 'Ночной караван',
+      spotlightCharacterName: undefined,
+    };
+    state!.presence[SEEDED_IDS.campaignId] = {
+      'player-session': 'reconnecting',
+    };
+    state!.readiness[SEEDED_IDS.campaignId] = {
+      'player-session': false,
+    };
+    await store.save(namespace, state!);
+
+    const runtime = createStatefulMockRuntime({
+      manifest: firstConfirmedEventScenario(),
+      runId,
+      store,
+    });
+    await runtime.access.signInMock({ identityId: 'session-player' });
+    const workspace = await runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    expect(workspace.scene.title).toBe('Ночной караван');
+    expect(workspace.spotlightName).toBe('Эйра');
+    expect(workspace.character.name).toBe('Эйра');
+    expect(workspace.party.members[0]).toMatchObject({
+      presence: 'online',
+      ready: false,
+    });
   });
 });

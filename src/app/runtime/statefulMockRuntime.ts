@@ -13,6 +13,7 @@ import type {
   InvitationPreview,
   JoinCampaignCommand,
   JoinCampaignResult,
+  MockPresenceConnection,
   RuntimeTraceEntry,
   SaveCharacterDraftCommand,
   SaveCharacterDraftResult,
@@ -36,11 +37,26 @@ import { buildLobbyView } from './lobbyLogic';
 import type { InvitationSeed, ScenarioManifest } from './scenarios';
 import { aqueductSceneView, sceneViewFromTitle } from './sceneView';
 import { characterSheetFromConfirmed } from './characterSheetView';
+import { buildPartyView } from './partyView';
 
 export type RuntimeOptions = {
   manifest: ScenarioManifest;
   runId: string;
   store: RuntimeStateStore;
+  /** Browser/unit test control only — never wired into product UI. */
+  enableTestControl?: boolean;
+};
+
+export type MockRuntimeTestControl = {
+  setPresence(input: {
+    campaignId: string;
+    playerId: string;
+    presence: MockPresenceConnection;
+  }): Promise<void>;
+  setSpotlight(input: {
+    sessionId: string;
+    characterName: string;
+  }): Promise<void>;
 };
 
 export type RuntimeExecution = {
@@ -192,7 +208,10 @@ export function createStatefulMockRuntime({
   manifest,
   runId,
   store,
-}: RuntimeOptions, execution?: RuntimeExecution): FrontendRuntime {
+  enableTestControl = false,
+}: RuntimeOptions, execution?: RuntimeExecution): FrontendRuntime & {
+  __testControl?: MockRuntimeTestControl;
+} {
   validateManifest(manifest);
 
   const namespace = `${manifest.scenarioId}:v${manifest.schemaVersion}:${runId}`;
@@ -672,6 +691,12 @@ export function createStatefulMockRuntime({
           const sceneEventId = `event-session-started-${confirmationState.position}`;
           campaign.phase = 'active';
           campaign.activeSessionId = sessionId;
+          const spotlightCharacterName =
+            campaign.characterProgress[campaign.ownerId]?.character?.name ??
+            campaign.memberIds
+              .map((memberId) => campaign.characterProgress[memberId]?.character?.name)
+              .find((name): name is string => Boolean(name)) ??
+            'Группа';
           confirmationState.sessions[sessionId] = {
             sessionId,
             campaignId: campaign.campaignId,
@@ -679,6 +704,7 @@ export function createStatefulMockRuntime({
             memberIds: campaign.memberIds,
             startedAt: manifest.virtualTime.startsAt,
             sceneTitle,
+            spotlightCharacterName,
             scene: sceneViewFromTitle(
               sceneTitle,
               sceneEventId,
@@ -1423,6 +1449,22 @@ export function createStatefulMockRuntime({
         } else {
           throw new Error('Character sheet unavailable');
         }
+        const campaignPresence = state.presence[campaign.campaignId] ?? {};
+        const campaignReady = state.readiness[campaign.campaignId] ?? {};
+        const spotlightName =
+          session.spotlightCharacterName ??
+          campaign.characterProgress[campaign.ownerId]?.character?.name ??
+          characterName;
+        const party = buildPartyView({
+          spotlightCharacterName: spotlightName,
+          members: session.memberIds.map((memberId) => ({
+            playerId: memberId,
+            displayName: state.players[memberId]?.displayName ?? 'Игрок',
+            character: campaign.characterProgress[memberId]?.character,
+            presence: campaignPresence[memberId] ?? 'offline',
+            ready: Boolean(campaignReady[memberId]),
+          })),
+        });
         return {
           sessionId,
           campaignId: campaign.campaignId,
@@ -1430,9 +1472,10 @@ export function createStatefulMockRuntime({
           sceneTitle: session.sceneTitle,
           scene,
           character,
+          party,
           characterName,
           playerDisplayName: player.displayName,
-          spotlightName: characterName,
+          spotlightName,
           phase: 'active' as const,
           presetId: 'history-center' as const,
           capabilities: {
@@ -1607,5 +1650,30 @@ export function createStatefulMockRuntime({
         return `/campaigns/${campaign.campaignId}/lobby`;
       },
     },
+    ...(enableTestControl
+      ? {
+          __testControl: {
+            async setPresence(input: {
+              campaignId: string;
+              playerId: string;
+              presence: MockPresenceConnection;
+            }) {
+              const state = await readState();
+              state.presence[input.campaignId] = {
+                ...(state.presence[input.campaignId] ?? {}),
+                [input.playerId]: input.presence,
+              };
+              await store.save(namespace, state);
+            },
+            async setSpotlight(input: { sessionId: string; characterName: string }) {
+              const state = await readState();
+              const session = state.sessions[input.sessionId];
+              if (!session) throw new Error('Session unavailable');
+              session.spotlightCharacterName = input.characterName;
+              await store.save(namespace, state);
+            },
+          } satisfies MockRuntimeTestControl,
+        }
+      : {}),
   };
 }

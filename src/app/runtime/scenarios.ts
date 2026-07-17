@@ -19,6 +19,7 @@ export type SeededSession = {
   sceneTitle: string;
   scene?: import('./contracts').SceneView;
   characterSheet?: import('./contracts').CharacterSheetView;
+  spotlightCharacterName?: string;
   capabilities?: {
     canSubmitIntent: boolean;
   };
@@ -114,12 +115,21 @@ export type FirstConfirmedEventScenarioManifest = {
     campaigns: CampaignCenter[];
     sessions: SeededSession[];
     events: GameEvent[];
+    presence?: Record<string, Record<string, 'online' | 'reconnecting' | 'offline'>>;
+    readiness?: Record<string, Record<string, boolean>>;
   };
-  identities: Array<{
-    identityId: 'session-player';
-    playerId: 'player-session';
-    displayName: string;
-  }>;
+  identities: Array<
+    | {
+        identityId: 'session-player';
+        playerId: 'player-session';
+        displayName: string;
+      }
+    | {
+        identityId: 'session-companion';
+        playerId: 'player-companion';
+        displayName: string;
+      }
+  >;
   expectedCommands: Array<'submitIntent'>;
   actorScripts: [];
   virtualTime: { startsAt: '2026-07-16T21:00:00.000Z' };
@@ -418,7 +428,7 @@ export function firstConfirmedEventScenario(
     activeSessionId: SEEDED_SESSION_ID,
     ownerId: 'player-session',
     ownerDisplayName: 'Алексей',
-    memberIds: ['player-session'],
+    memberIds: ['player-session', 'player-companion'],
     maxPlayers: 4,
     rulesVersion: 'dw-classic',
     tone: 'Героическое фэнтези',
@@ -435,6 +445,15 @@ export function firstConfirmedEventScenario(
           bond: 'Долг перед старым другом',
         },
       },
+      'player-companion': {
+        hasCharacter: true,
+        character: {
+          name: 'Мира',
+          characterClass: 'ranger',
+          look: 'Плащ следопыта',
+          bond: 'Она знает, почему погас маяк',
+        },
+      },
     },
     capabilities: {
       canCreateCharacter: false,
@@ -447,11 +466,12 @@ export function firstConfirmedEventScenario(
     sessionId: SEEDED_SESSION_ID,
     campaignId: SEEDED_CAMPAIGN_ID,
     ownerId: 'player-session',
-    memberIds: ['player-session'],
+    memberIds: ['player-session', 'player-companion'],
     startedAt: '2026-07-16T21:00:00.000Z',
     sceneTitle: 'Печать под мостовой',
     scene: aqueductSceneView('event-seed-scene'),
     characterSheet: eiraCharacterSheetView(),
+    spotlightCharacterName: 'Мира',
   };
 
   const events: GameEvent[] = [
@@ -484,12 +504,29 @@ export function firstConfirmedEventScenario(
       campaigns: [campaign],
       sessions: [session],
       events,
+      presence: {
+        [SEEDED_CAMPAIGN_ID]: {
+          'player-session': 'online',
+          'player-companion': 'online',
+        },
+      },
+      readiness: {
+        [SEEDED_CAMPAIGN_ID]: {
+          'player-session': true,
+          'player-companion': true,
+        },
+      },
     },
     identities: [
       {
         identityId: 'session-player',
         playerId: 'player-session',
         displayName: 'Алексей',
+      },
+      {
+        identityId: 'session-companion',
+        playerId: 'player-companion',
+        displayName: 'Мира Лис',
       },
     ],
     expectedCommands: ['submitIntent'],

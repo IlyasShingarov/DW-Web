@@ -877,4 +877,52 @@ describe('seeded session UI seam', () => {
     const workspace = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
     expect(workspace.character.hitPoints).toEqual({ current: 17, max: 19 });
   });
+
+  it('opens Party from the launcher, shows presence and soft Spotlight, and keeps history context', async () => {
+    const harness = createSessionHarness();
+    const user = await openSession(harness.runtime);
+
+    const partyLauncher = screen.getAllByRole('button', { name: 'Группа' }).find(
+      (button) => (button as HTMLButtonElement).closest('footer') != null,
+    );
+    expect(partyLauncher).toBeTruthy();
+    await user.click(partyLauncher!);
+
+    expect(screen.getByLabelText('Панель «Группа»')).toHaveFocus();
+    expect(screen.getByRole('heading', { name: 'Группа', level: 2 })).toBeVisible();
+    expect(screen.getByText(/Мягкий фокус повествования/)).toBeVisible();
+    expect(screen.getByLabelText('Участники группы')).toHaveTextContent('Мира');
+    expect(screen.getByLabelText('Участники группы')).toHaveTextContent('Эйра');
+    expect(screen.getByLabelText('Участники группы')).toHaveTextContent('Spotlight');
+    expect(screen.getByLabelText('Участники группы')).toHaveTextContent('в сети');
+
+    await user.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(screen.getByLabelText('Группа · компактно')).toBeVisible();
+    expect(screen.getByLabelText('Группа · компактно')).toHaveTextContent(/Spotlight: Мира/);
+    expect(screen.getByLabelText('Группа · компактно')).toHaveTextContent(/готов/);
+
+    await user.click(screen.getByRole('button', { name: 'Раскрыть' }));
+    await user.click(screen.getByRole('button', { name: /Мира.*Следопыт/ }));
+    await user.click(screen.getByRole('button', { name: 'Перейти к участнику' }));
+    expect(screen.getByLabelText('Панель «Группа»')).toBeVisible();
+    expect(screen.getByRole('heading', { level: 1, name: 'Печать под мостовой' })).toBeVisible();
+    expect(screen.getByLabelText('Связи выбранного участника')).toHaveTextContent(
+      'Она знает, почему погас маяк',
+    );
+
+    await user.click(screen.getByRole('button', { name: /Эйра.*Волшебница/ }));
+    await user.click(screen.getByRole('button', { name: 'Перейти к участнику' }));
+    expect(screen.getByLabelText('Панель «Персонаж»')).toBeVisible();
+    expect(screen.getByRole('heading', { level: 1, name: 'Печать под мостовой' })).toBeVisible();
+
+    await user.keyboard('{Escape}');
+    expect(partyLauncher).toHaveFocus();
+
+    const workspace = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    expect(workspace.party.spotlightCharacterName).toBe('Мира');
+    expect(workspace.party.members.map((member) => member.characterName)).toEqual([
+      'Эйра',
+      'Мира',
+    ]);
+  });
 });
