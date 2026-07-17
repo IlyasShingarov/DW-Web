@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   type FormEvent,
   type MouseEvent,
   type ReactElement,
@@ -49,13 +50,18 @@ import {
 import {
   PANEL_LABELS,
   PANEL_ORDER,
-  createInitialPanelLayout,
   isInspectorPanelId,
   panelShortcutId,
   type PanelId,
-  type PanelLayoutState,
 } from './workspace/panelLayout';
-import { WorkspaceLayoutAdapter } from './workspace/WorkspaceLayoutAdapter';
+import {
+  PRESET_LABELS,
+  activePanelLayout,
+  resolveHistoryWidthPx,
+  type WorkspacePresetId,
+  type WorkspaceSessionLayout,
+} from './workspace/workspacePresets';
+import { WorkspaceSessionAdapter } from './workspace/WorkspaceSessionAdapter';
 import { CharacterInspector } from './workspace/CharacterInspector';
 import { PartyInspector } from './workspace/PartyInspector';
 import { SceneInspector } from './workspace/SceneInspector';
@@ -1764,10 +1770,10 @@ function SessionWorkspacePage({
   >('draft');
   const [repositoryReady, setRepositoryReady] = useState(false);
   const [storageProblem, setStorageProblem] = useState(false);
-  const [layout, setLayout] = useState<PanelLayoutState>(() =>
-    createInitialPanelLayout(),
+  const [sessionLayout, setSessionLayout] = useState<WorkspaceSessionLayout>(() =>
+    new WorkspaceSessionAdapter().getState(),
   );
-  const layoutAdapterRef = useRef(new WorkspaceLayoutAdapter(createInitialPanelLayout()));
+  const sessionAdapterRef = useRef(new WorkspaceSessionAdapter());
   const launcherButtonRefs = useRef<Partial<Record<PanelId, HTMLButtonElement | null>>>({});
   const inspectorRef = useRef<HTMLElement | null>(null);
   const lastLauncherRef = useRef<HTMLButtonElement | null>(null);
@@ -1780,15 +1786,15 @@ function SessionWorkspacePage({
   }
 
   useEffect(() => {
-    const adapter = layoutAdapterRef.current;
-    setLayout(adapter.getState());
-    return adapter.subscribe(setLayout);
+    const adapter = sessionAdapterRef.current;
+    setSessionLayout(adapter.getState());
+    return adapter.subscribe(setSessionLayout);
   }, []);
 
   useEffect(() => {
     if (!workspace || !repositoryReady || didAutoOpenScene.current) return;
     didAutoOpenScene.current = true;
-    layoutAdapterRef.current.openOrFocus('scene');
+    sessionAdapterRef.current.openOrFocus('scene');
   }, [repositoryReady, workspace]);
 
   useEffect(() => {
@@ -1890,7 +1896,18 @@ function SessionWorkspacePage({
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       if (target?.matches('input, textarea, [contenteditable="true"]')) return;
+      const adapter = sessionAdapterRef.current;
       if (event.altKey) {
+        if (event.key.toLowerCase() === 'r') {
+          event.preventDefault();
+          adapter.reset();
+          return;
+        }
+        if (event.key.toLowerCase() === 'l') {
+          event.preventDefault();
+          adapter.setArranging(!adapter.getState().arranging);
+          return;
+        }
         const panelId = panelShortcutId(event.key);
         if (panelId && isInspectorPanelId(panelId)) {
           event.preventDefault();
@@ -1898,22 +1915,23 @@ function SessionWorkspacePage({
         }
         return;
       }
-      if (event.key === 'Escape' && layout.activePanelId && isInspectorPanelId(layout.activePanelId)) {
+      const activeId = adapter.getLayout().activePanelId;
+      if (event.key === 'Escape' && activeId && isInspectorPanelId(activeId)) {
         event.preventDefault();
-        layoutAdapterRef.current.setPlacement('docked');
+        adapter.setPlacement('docked');
         lastLauncherRef.current?.focus();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [layout.activePanelId]);
+  }, []);
 
   function openPanelFromLauncher(
     panelId: Extract<PanelId, 'scene' | 'character' | 'party'>,
     button: HTMLButtonElement | null,
   ) {
     lastLauncherRef.current = button;
-    layoutAdapterRef.current.openOrFocus(panelId);
+    sessionAdapterRef.current.openOrFocus(panelId);
     queueMicrotask(() => {
       inspectorRef.current
         ?.querySelector<HTMLElement>('.expanded-panel, .compact-panel')
@@ -2038,6 +2056,14 @@ function SessionWorkspacePage({
   }
 
   const busy = commandState === 'submitting' || commandState === 'accepted' || commandState === 'outcome-unknown';
+  const layout = activePanelLayout(sessionLayout);
+  const presetId = sessionLayout.presetId;
+  const arranging = sessionLayout.arranging;
+  const historyWidthPercent = sessionLayout.historyWidthPercent;
+  const historyWidthPx = resolveHistoryWidthPx(
+    historyWidthPercent,
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
   const sceneOpen = layout.openPanels.includes('scene');
   const characterOpen = layout.openPanels.includes('character');
   const partyOpen = layout.openPanels.includes('party');
@@ -2052,6 +2078,170 @@ function SessionWorkspacePage({
           : characterOpen
             ? 'character'
             : null;
+
+  const inspectors = (
+    <>
+      {inspectorOpen && activeInspectorId === 'scene' && (
+        <SceneInspector
+          scene={workspace.scene}
+          expanded={layout.expanded}
+          placement={layout.placement}
+          openPanels={layout.openPanels}
+          activePanelId={activeInspectorId}
+          panelRef={inspectorRef}
+          onSelectPanel={(panelId) =>
+            openPanelFromLauncher(
+              panelId as 'scene' | 'character' | 'party',
+              lastLauncherRef.current,
+            )
+          }
+          onPlacementChange={(placement) => sessionAdapterRef.current.setPlacement(placement)}
+          onToggleExpanded={() => sessionAdapterRef.current.toggleExpanded()}
+          onGoToHistory={goToSceneHistoryAnchor}
+        />
+      )}
+      {inspectorOpen && activeInspectorId === 'character' && (
+        <CharacterInspector
+          character={workspace.character}
+          expanded={layout.expanded}
+          placement={layout.placement}
+          openPanels={layout.openPanels}
+          activePanelId={activeInspectorId}
+          panelRef={inspectorRef}
+          onSelectPanel={(panelId) =>
+            openPanelFromLauncher(
+              panelId as 'scene' | 'character' | 'party',
+              lastLauncherRef.current,
+            )
+          }
+          onPlacementChange={(placement) => sessionAdapterRef.current.setPlacement(placement)}
+          onToggleExpanded={() => sessionAdapterRef.current.toggleExpanded()}
+        />
+      )}
+      {inspectorOpen && activeInspectorId === 'party' && (
+        <PartyInspector
+          party={workspace.party}
+          expanded={layout.expanded}
+          placement={layout.placement}
+          openPanels={layout.openPanels}
+          activePanelId={activeInspectorId}
+          panelRef={inspectorRef}
+          onSelectPanel={(panelId) =>
+            openPanelFromLauncher(
+              panelId as 'scene' | 'character' | 'party',
+              lastLauncherRef.current,
+            )
+          }
+          onPlacementChange={(placement) => sessionAdapterRef.current.setPlacement(placement)}
+          onToggleExpanded={() => sessionAdapterRef.current.toggleExpanded()}
+          onGoToMember={goToPartyMember}
+        />
+      )}
+    </>
+  );
+
+  const historyHost = (
+    <main className="history-host" data-panel-host="history">
+      <section className="session-history" aria-label="Игровая история">
+        <div className="history-heading">
+          <p className="eyebrow">Пресет · {PRESET_LABELS[presetId].toLowerCase()}</p>
+          <h1>{workspace.sceneTitle}</h1>
+          <p className="lead">
+            Подтверждённые события идут в причинном порядке. Streaming не является фактом.
+          </p>
+        </div>
+        <div className="chronicle" aria-live="polite">
+          {events.length === 0 && !streaming && (
+            <p className="muted">Пока нет подтверждённых игровых событий. История появится здесь.</p>
+          )}
+          {events.map((event) => (
+            <article
+              key={event.eventId}
+              data-event-id={event.eventId}
+              className={`history-event event-${event.type}`}
+            >
+              <div className="event-meta">
+                <span>{event.actorName ?? eventKindLabel[event.type]}</span>
+                <small>{eventKindLabel[event.type]} · поз. {event.position}</small>
+              </div>
+              <p>{event.text}</p>
+            </article>
+          ))}
+          {streaming && (
+            <aside className="streaming-block" aria-label="Неподтверждённый текст рассказчика">
+              <strong>Рассказчик продолжает…</strong>
+              <p>{streaming.text}</p>
+              <small>Черновой текст ещё не является игровым событием и может измениться.</small>
+            </aside>
+          )}
+        </div>
+      </section>
+
+      <form
+        className="intent-composer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitIntent();
+        }}
+      >
+        <div className="composer-mode" aria-label="Режим намерения">
+          <span className="mode-selected">Действие</span>
+        </div>
+        {storageProblem && (
+          <div className="command-state rejected" role="alert">
+            <strong>Локальное хранилище недоступно.</strong> Отправка намерения заблокирована.
+          </div>
+        )}
+        {commandState === 'submitting' && (
+          <div className="command-state pending" role="status">
+            Отправляем намерение…
+          </div>
+        )}
+        {commandState === 'accepted' && (
+          <div className="command-state accepted" role="status">
+            Команда принята. Ждём подтверждённое игровое событие…
+          </div>
+        )}
+        {commandState === 'rejected' && (
+          <div className="command-state rejected" role="alert">
+            <strong>Намерение отклонено.</strong> Черновик сохранён — исправьте и повторите вручную.
+          </div>
+        )}
+        {commandState === 'outcome-unknown' && (
+          <div className="command-state rejected" role="alert">
+            <strong>Исход команды пока неизвестен.</strong> Перезагрузите страницу, чтобы сверить подтверждение.
+          </div>
+        )}
+        <label>
+          <span>Что намерена сделать {workspace.characterName}?</span>
+          <textarea
+            rows={3}
+            value={intentText}
+            onChange={(event) => updateIntent(event.target.value)}
+            disabled={busy || storageProblem}
+          />
+        </label>
+        <div className="composer-actions">
+          <button
+            className="button primary"
+            type="submit"
+            disabled={busy || storageProblem || !intentText.trim()}
+          >
+            {commandState === 'submitting'
+              ? 'Отправляем…'
+              : commandState === 'accepted'
+                ? 'Ожидаем подтверждение…'
+                : 'Выразить намерение'}
+          </button>
+          <small>
+            {commandState === 'draft'
+              ? 'Черновик сохраняется локально и не меняет историю'
+              : 'История обновится только после подтверждённого события'}
+          </small>
+        </div>
+      </form>
+    </main>
+  );
 
   return (
     <div className="session-shell">
@@ -2072,161 +2262,72 @@ function SessionWorkspacePage({
         </div>
       </header>
 
-      <div className="session-workspace preset-history-center has-inspector">
-        <main className="history-host">
-          <section className="session-history" aria-label="Игровая история">
-            <div className="history-heading">
-              <p className="eyebrow">Пресет · центральная история</p>
-              <h1>{workspace.sceneTitle}</h1>
-              <p className="lead">Подтверждённые события идут в причинном порядке. Streaming не является фактом.</p>
-            </div>
-            <div className="chronicle" aria-live="polite">
-              {events.length === 0 && !streaming && (
-                <p className="muted">Пока нет подтверждённых игровых событий. История появится здесь.</p>
-              )}
-              {events.map((event) => (
-                <article
-                  key={event.eventId}
-                  data-event-id={event.eventId}
-                  className={`history-event event-${event.type}`}
-                >
-                  <div className="event-meta">
-                    <span>{event.actorName ?? eventKindLabel[event.type]}</span>
-                    <small>{eventKindLabel[event.type]} · поз. {event.position}</small>
+      <div
+        className={`session-workspace preset-${presetId}${inspectorOpen ? ' has-inspector' : ''}${arranging ? ' arranging' : ''}`}
+        style={
+          presetId === 'history-right'
+            ? ({ '--history-width': `${historyWidthPx}px` } as CSSProperties)
+            : undefined
+        }
+        data-preset={presetId}
+      >
+        {presetId === 'history-center' ? (
+          <>
+            {historyHost}
+            {inspectors}
+          </>
+        ) : (
+          <>
+            <aside className="tool-canvas" aria-label="Рабочая область панелей" data-panel-host="tools">
+              <header className="tool-canvas-heading">
+                <div>
+                  <p className="eyebrow">Рабочая область</p>
+                  <strong>{workspace.sceneTitle}</strong>
+                </div>
+                <p className="muted">
+                  Вспомогательные панели живут слева. Закреплённая история справа панели не принимает.
+                </p>
+              </header>
+              <div className="tool-canvas-body">
+                {inspectors}
+                {arranging && (
+                  <div className="drop-zones" role="group" aria-label="Допустимые зоны размещения">
+                    <button
+                      type="button"
+                      className="drop-zone"
+                      onClick={() => sessionAdapterRef.current.setPlacement('docked')}
+                    >
+                      Закрепить в рабочей области
+                    </button>
+                    <button
+                      type="button"
+                      className="drop-zone"
+                      onClick={() => sessionAdapterRef.current.setPlacement('tabbed')}
+                    >
+                      Объединить во вкладку
+                    </button>
+                    <button
+                      type="button"
+                      className="drop-zone"
+                      onClick={() => sessionAdapterRef.current.setPlacement('floating')}
+                    >
+                      Оставить свободно
+                    </button>
                   </div>
-                  <p>{event.text}</p>
-                </article>
-              ))}
-              {streaming && (
-                <aside className="streaming-block" aria-label="Неподтверждённый текст рассказчика">
-                  <strong>Рассказчик продолжает…</strong>
-                  <p>{streaming.text}</p>
-                  <small>Черновой текст ещё не является игровым событием и может измениться.</small>
-                </aside>
-              )}
-            </div>
-          </section>
-
-          <form
-            className="intent-composer"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submitIntent();
-            }}
-          >
-            <div className="composer-mode" aria-label="Режим намерения">
-              <span className="mode-selected">Действие</span>
-            </div>
-            {storageProblem && (
-              <div className="command-state rejected" role="alert">
-                <strong>Локальное хранилище недоступно.</strong> Отправка намерения заблокирована.
+                )}
+                {!inspectorOpen && (
+                  <p className="muted">Откройте панель из launcher внизу или Alt+1…3.</p>
+                )}
               </div>
-            )}
-            {commandState === 'submitting' && (
-              <div className="command-state pending" role="status">
-                Отправляем намерение…
-              </div>
-            )}
-            {commandState === 'accepted' && (
-              <div className="command-state accepted" role="status">
-                Команда принята. Ждём подтверждённое игровое событие…
-              </div>
-            )}
-            {commandState === 'rejected' && (
-              <div className="command-state rejected" role="alert">
-                <strong>Намерение отклонено.</strong> Черновик сохранён — исправьте и повторите вручную.
-              </div>
-            )}
-            {commandState === 'outcome-unknown' && (
-              <div className="command-state rejected" role="alert">
-                <strong>Исход команды пока неизвестен.</strong> Перезагрузите страницу, чтобы сверить подтверждение.
-              </div>
-            )}
-            <label>
-              <span>Что намерена сделать {workspace.characterName}?</span>
-              <textarea
-                rows={3}
-                value={intentText}
-                onChange={(event) => updateIntent(event.target.value)}
-                disabled={busy || storageProblem}
-              />
-            </label>
-            <div className="composer-actions">
-              <button
-                className="button primary"
-                type="submit"
-                disabled={busy || storageProblem || !intentText.trim()}
-              >
-                {commandState === 'submitting'
-                  ? 'Отправляем…'
-                  : commandState === 'accepted'
-                    ? 'Ожидаем подтверждение…'
-                    : 'Выразить намерение'}
-              </button>
-              <small>
-                {commandState === 'draft'
-                  ? 'Черновик сохраняется локально и не меняет историю'
-                  : 'История обновится только после подтверждённого события'}
-              </small>
-            </div>
-          </form>
-        </main>
-
-        {inspectorOpen && activeInspectorId === 'scene' && (
-          <SceneInspector
-            scene={workspace.scene}
-            expanded={layout.expanded}
-            placement={layout.placement}
-            openPanels={layout.openPanels}
-            activePanelId={activeInspectorId}
-            panelRef={inspectorRef}
-            onSelectPanel={(panelId) =>
-              openPanelFromLauncher(
-                panelId as 'scene' | 'character' | 'party',
-                lastLauncherRef.current,
-              )
-            }
-            onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
-            onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
-            onGoToHistory={goToSceneHistoryAnchor}
-          />
-        )}
-        {inspectorOpen && activeInspectorId === 'character' && (
-          <CharacterInspector
-            character={workspace.character}
-            expanded={layout.expanded}
-            placement={layout.placement}
-            openPanels={layout.openPanels}
-            activePanelId={activeInspectorId}
-            panelRef={inspectorRef}
-            onSelectPanel={(panelId) =>
-              openPanelFromLauncher(
-                panelId as 'scene' | 'character' | 'party',
-                lastLauncherRef.current,
-              )
-            }
-            onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
-            onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
-          />
-        )}
-        {inspectorOpen && activeInspectorId === 'party' && (
-          <PartyInspector
-            party={workspace.party}
-            expanded={layout.expanded}
-            placement={layout.placement}
-            openPanels={layout.openPanels}
-            activePanelId={activeInspectorId}
-            panelRef={inspectorRef}
-            onSelectPanel={(panelId) =>
-              openPanelFromLauncher(
-                panelId as 'scene' | 'character' | 'party',
-                lastLauncherRef.current,
-              )
-            }
-            onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
-            onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
-            onGoToMember={goToPartyMember}
-          />
+            </aside>
+            <aside
+              className="fixed-history"
+              aria-label="Закреплённая история"
+              data-accepts-panels="false"
+            >
+              {historyHost}
+            </aside>
+          </>
         )}
       </div>
 
@@ -2256,8 +2357,49 @@ function SessionWorkspacePage({
             );
           })}
         </nav>
+        <div className="layout-controls" aria-label="Раскладка рабочего пространства">
+          <div className="preset-switcher" role="group" aria-label="Пресет рабочего пространства">
+            {(Object.keys(PRESET_LABELS) as WorkspacePresetId[]).map((id) => (
+              <button
+                key={id}
+                type="button"
+                className={presetId === id ? 'active' : undefined}
+                aria-pressed={presetId === id}
+                onClick={() => sessionAdapterRef.current.switchPreset(id)}
+              >
+                {PRESET_LABELS[id]}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={arranging ? 'active' : undefined}
+            aria-pressed={arranging}
+            onClick={() => sessionAdapterRef.current.setArranging(!arranging)}
+          >
+            Раскладка
+          </button>
+          <button type="button" onClick={() => sessionAdapterRef.current.reset()}>
+            Сбросить
+          </button>
+          {presetId === 'history-right' && (
+            <label className="width-control">
+              История {historyWidthPercent}%
+              <input
+                aria-label="Ширина закреплённой истории"
+                type="range"
+                min={36}
+                max={42}
+                value={historyWidthPercent}
+                onChange={(event) =>
+                  sessionAdapterRef.current.setHistoryWidthPercent(Number(event.target.value))
+                }
+              />
+            </label>
+          )}
+        </div>
         <span>
-          Панели · Alt+1 Персонаж · Alt+2 Группа · Alt+3 Сцена · Esc возвращает фокус к кнопке launcher
+          Панели · Alt+1–3 · Alt+L раскладка · Alt+R сброс · Esc возвращает фокус к launcher
         </span>
       </footer>
     </div>

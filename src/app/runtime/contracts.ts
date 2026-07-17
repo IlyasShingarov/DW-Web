@@ -293,7 +293,7 @@ export type SessionWorkspace = {
   playerDisplayName: string;
   spotlightName: string;
   phase: 'active';
-  presetId: 'history-center';
+  presetId: 'history-center' | 'history-right';
   capabilities: {
     canSubmitIntent: boolean;
   };

@@ -215,6 +215,14 @@ export function CharacterInspector({
               >
                 Вкладка
               </button>
+              <button
+                type="button"
+                className={placement === 'floating' ? 'selected' : undefined}
+                aria-pressed={placement === 'floating'}
+                onClick={() => onPlacementChange('floating')}
+              >
+                Свободно
+              </button>
               <button type="button" onClick={onToggleExpanded}>
                 Свернуть
               </button>

@@ -29,11 +29,12 @@ describe('panel layout seam', () => {
     expect(focused.expanded).toBe(true);
   });
 
-  it('switches docked and tabbed placement without changing open set', () => {
+  it('switches docked, tabbed, and floating placement without changing open set', () => {
     const open = openOrFocusPanel(createInitialPanelLayout(), 'scene');
     const tabbed = setPanelPlacement(open, 'tabbed');
     expect(tabbed.placement).toBe('tabbed');
     expect(tabbed.openPanels).toEqual(['scene']);
+    expect(setPanelPlacement(tabbed, 'floating').placement).toBe('floating');
     expect(setPanelPlacement(tabbed, 'docked').placement).toBe('docked');
   });
 

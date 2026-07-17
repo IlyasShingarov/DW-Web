@@ -980,6 +980,73 @@ h2 { font-size: 25px; }
   gap: 16px;
   align-items: stretch;
 }
+.session-workspace.preset-history-right {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--history-width, 512px);
+  gap: 16px;
+  padding: 20px 32px;
+  align-items: stretch;
+}
+.session-workspace.preset-history-right .fixed-history {
+  min-width: 480px;
+  max-width: 680px;
+  width: var(--history-width, 512px);
+  min-height: 0;
+  display: grid;
+}
+.session-workspace.preset-history-right .fixed-history .history-host {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  height: 100%;
+}
+.session-workspace.preset-history-right .tool-canvas {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--dw-color-border);
+  border-radius: var(--dw-radius-panel);
+  background: color-mix(in srgb, var(--dw-color-surface) 88%, var(--dw-color-surface-accent));
+}
+.tool-canvas-heading {
+  display: grid;
+  gap: 6px;
+}
+.tool-canvas-heading .eyebrow {
+  margin: 0;
+}
+.tool-canvas-body {
+  min-height: 0;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.session-workspace.arranging .drop-zones {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.drop-zone {
+  display: grid;
+  place-items: center;
+  min-height: 56px;
+  padding: 8px;
+  border: 1px dashed var(--dw-color-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dw-color-surface-accent) 55%, transparent);
+  color: var(--dw-color-accent);
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+}
+.drop-zone:focus-visible {
+  outline: none;
+  box-shadow: var(--dw-focus-ring);
+}
 .history-host {
   min-height: 0;
   display: grid;
@@ -989,7 +1056,8 @@ h2 { font-size: 25px; }
   width: min(100%, 920px);
   margin: 0 auto;
 }
-.session-workspace.has-inspector .history-host {
+.session-workspace.has-inspector .history-host,
+.session-workspace.preset-history-right .history-host {
   max-width: none;
   width: 100%;
   margin: 0;
@@ -1005,6 +1073,15 @@ h2 { font-size: 25px; }
   border-radius: var(--dw-radius-panel);
   padding: 8px;
   background: color-mix(in srgb, var(--dw-color-surface-accent) 40%, transparent);
+}
+.context-inspector.placement-floating {
+  position: relative;
+  z-index: 2;
+  border: 1px solid var(--dw-color-accent);
+  border-radius: var(--dw-radius-panel);
+  padding: 8px;
+  box-shadow: var(--dw-shadow-card);
+  background: var(--dw-color-surface);
 }
 .inspector-tabs {
   display: flex;
@@ -1435,6 +1512,7 @@ h2 { font-size: 25px; }
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
   padding: 0 32px;
   border-top: 1px solid var(--dw-color-border);
   background: color-mix(in srgb, var(--dw-color-surface) 92%, transparent);
@@ -1445,6 +1523,29 @@ h2 { font-size: 25px; }
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+.session-footer .layout-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.session-footer .preset-switcher {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid var(--dw-color-border);
+  border-radius: 10px;
+  background: var(--dw-color-surface);
+}
+.session-footer .width-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dw-color-muted);
+}
+.session-footer .width-control input {
+  width: 96px;
 }
 .session-footer button {
   min-height: 32px;
@@ -1476,8 +1577,14 @@ h2 { font-size: 25px; }
 }
 
 @media (max-width: 1100px) {
-  .session-workspace.preset-history-center.has-inspector {
+  .session-workspace.preset-history-center.has-inspector,
+  .session-workspace.preset-history-right {
     grid-template-columns: 1fr;
+  }
+  .session-workspace.preset-history-right .fixed-history {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
   }
 }
 
@@ -1495,7 +1602,10 @@ h2 { font-size: 25px; }
   .center-heading { display: block; }
   .confirmed-badge { margin-bottom: 24px; }
   .campaign-banner { height: 112px; }
-  .session-header, .session-workspace.preset-history-center, .session-footer { padding-left: 16px; padding-right: 16px; }
+  .session-header,
+  .session-workspace.preset-history-center,
+  .session-workspace.preset-history-right,
+  .session-footer { padding-left: 16px; padding-right: 16px; }
   .session-status { display: none; }
   .composer-actions { flex-direction: column; align-items: stretch; }
 }

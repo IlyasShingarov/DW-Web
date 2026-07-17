@@ -9,7 +9,7 @@ export type PanelId =
   | 'map'
   | 'journal';
 
-export type PanelPlacement = 'docked' | 'tabbed';
+export type PanelPlacement = 'docked' | 'tabbed' | 'floating';
 
 export type PanelLayoutState = {
   openPanels: PanelId[];
