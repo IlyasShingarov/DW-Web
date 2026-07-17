@@ -1,4 +1,5 @@
 import type { CampaignCenter, GameEvent } from './contracts';
+import { eiraCharacterSheetView } from './characterSheetView';
 import { aqueductSceneView } from './sceneView';
 
 export type InvitationSeed = {
@@ -17,6 +18,7 @@ export type SeededSession = {
   startedAt: string;
   sceneTitle: string;
   scene?: import('./contracts').SceneView;
+  characterSheet?: import('./contracts').CharacterSheetView;
   capabilities?: {
     canSubmitIntent: boolean;
   };
@@ -449,6 +451,7 @@ export function firstConfirmedEventScenario(
     startedAt: '2026-07-16T21:00:00.000Z',
     sceneTitle: 'Печать под мостовой',
     scene: aqueductSceneView('event-seed-scene'),
+    characterSheet: eiraCharacterSheetView(),
   };
 
   const events: GameEvent[] = [

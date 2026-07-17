@@ -246,12 +246,29 @@ export type SceneView = {
   historyAnchorEventId: string;
 };
 
+export type CharacterSheetView = {
+  name: string;
+  characterClass: CharacterDraft['characterClass'];
+  classLabel: string;
+  level: number;
+  hitPoints: { current: number; max: number };
+  experience: number;
+  importantSignal: string;
+  compactSignal: string;
+  stats: Array<{ name: string; score: number; modifier: number }>;
+  resources: Array<{ name: string; value: string }>;
+  states: string[];
+  bonds: string[];
+  look: string;
+};
+
 export type SessionWorkspace = {
   sessionId: string;
   campaignId: string;
   campaignName: string;
   sceneTitle: string;
   scene: SceneView;
+  character: CharacterSheetView;
   characterName: string;
   playerDisplayName: string;
   spotlightName: string;

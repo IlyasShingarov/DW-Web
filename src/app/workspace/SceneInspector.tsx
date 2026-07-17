@@ -1,12 +1,15 @@
 import type { RefObject } from 'react';
 import type { SceneView } from '../runtime/contracts';
-import type { PanelPlacement } from './panelLayout';
+import { PANEL_LABELS, type PanelId, type PanelPlacement } from './panelLayout';
 
 export function SceneInspector({
   scene,
   expanded,
   placement,
+  openPanels,
+  activePanelId,
   panelRef,
+  onSelectPanel,
   onPlacementChange,
   onToggleExpanded,
   onGoToHistory,
@@ -14,11 +17,18 @@ export function SceneInspector({
   scene: SceneView;
   expanded: boolean;
   placement: PanelPlacement;
+  openPanels: PanelId[];
+  activePanelId: PanelId;
   panelRef: RefObject<HTMLElement | null>;
+  onSelectPanel: (panelId: PanelId) => void;
   onPlacementChange: (placement: PanelPlacement) => void;
   onToggleExpanded: () => void;
   onGoToHistory: () => void;
 }) {
+  const inspectorTabs = openPanels.filter(
+    (panelId) => panelId === 'character' || panelId === 'scene',
+  );
+
   return (
     <aside
       ref={panelRef}
@@ -26,9 +36,18 @@ export function SceneInspector({
       aria-label="Контекстный инспектор"
     >
       <div className="inspector-tabs" role="tablist" aria-label="Открытые панели">
-        <button type="button" role="tab" aria-selected="true" className="active">
-          Сцена
-        </button>
+        {inspectorTabs.map((panelId) => (
+          <button
+            key={panelId}
+            type="button"
+            role="tab"
+            aria-selected={panelId === activePanelId}
+            className={panelId === activePanelId ? 'active' : undefined}
+            onClick={() => onSelectPanel(panelId)}
+          >
+            {PANEL_LABELS[panelId]}
+          </button>
+        ))}
       </div>
 
       {expanded ? (

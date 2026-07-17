@@ -302,6 +302,13 @@ describe('FrontendRuntime adapter contract', () => {
         compactSignal: 'Холод · шум · древняя печать',
         threats: [{ name: 'Печать теряет силу' }],
       },
+      character: {
+        name: 'Эйра',
+        classLabel: 'Волшебница',
+        level: 4,
+        hitPoints: { current: 17, max: 19 },
+        compactSignal: '17 / 19 ОЗ · 6 опыта',
+      },
     });
 
     const command: SubmitSessionIntentCommand = {

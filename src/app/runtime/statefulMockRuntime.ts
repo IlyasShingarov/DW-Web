@@ -4,6 +4,7 @@ import {
   validateCharacterDraft,
 } from '../model/characterDraft';
 import type {
+  CharacterSheetView,
   CompleteCharacterCommand,
   CompleteCharacterResult,
   CreateCampaignCommand,
@@ -34,6 +35,7 @@ import {
 import { buildLobbyView } from './lobbyLogic';
 import type { InvitationSeed, ScenarioManifest } from './scenarios';
 import { aqueductSceneView, sceneViewFromTitle } from './sceneView';
+import { characterSheetFromConfirmed } from './characterSheetView';
 
 export type RuntimeOptions = {
   manifest: ScenarioManifest;
@@ -1391,6 +1393,8 @@ export function createStatefulMockRuntime({
         touchPresence(state, campaign.campaignId, player.playerId);
         await store.save(namespace, state);
         const characterName = actorNameFor(state, campaign.campaignId, player.playerId);
+        const confirmedCharacter =
+          campaign.characterProgress[player.playerId]?.character;
         const scene =
           session.scene ??
           (session.sceneTitle === 'Печать под мостовой'
@@ -1411,12 +1415,21 @@ export function createStatefulMockRuntime({
                   characterName: campaign.characterProgress[memberId]?.character?.name,
                 })),
               ));
+        let character: CharacterSheetView;
+        if (session.characterSheet) {
+          character = session.characterSheet;
+        } else if (confirmedCharacter) {
+          character = characterSheetFromConfirmed(confirmedCharacter);
+        } else {
+          throw new Error('Character sheet unavailable');
+        }
         return {
           sessionId,
           campaignId: campaign.campaignId,
           campaignName: campaign.name,
           sceneTitle: session.sceneTitle,
           scene,
+          character,
           characterName,
           playerDisplayName: player.displayName,
           spotlightName: characterName,

@@ -832,4 +832,49 @@ describe('seeded session UI seam', () => {
     const anchor = document.querySelector('[data-event-id="event-seed-scene"]');
     expect(anchor).toHaveFocus();
   });
+
+  it('opens Character from the launcher, shows confirmed sheet, and returns focus from the full sheet', async () => {
+    const harness = createSessionHarness();
+    const user = await openSession(harness.runtime);
+
+    const characterLauncher = screen.getAllByRole('button', { name: 'Персонаж' }).find(
+      (button) => (button as HTMLButtonElement).closest('footer') != null,
+    );
+    expect(characterLauncher).toBeTruthy();
+    await user.click(characterLauncher!);
+
+    expect(screen.getByLabelText('Панель «Персонаж»')).toHaveFocus();
+    expect(screen.getByRole('heading', { name: 'Персонаж', level: 2 })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Эйра', level: 3 })).toBeVisible();
+    expect(screen.getByText(/Волшебница · уровень 4/)).toBeVisible();
+    expect(screen.getByLabelText('Очки здоровья')).toHaveAttribute('aria-valuenow', '17');
+    expect(screen.getByText(/Подготовлена «Невидимая нить»/)).toBeVisible();
+    expect(screen.getByText(/Долг перед старым другом/)).toBeVisible();
+    expect(screen.getByText('6')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Свернуть' }));
+    expect(screen.getByLabelText('Персонаж · компактно')).toBeVisible();
+    expect(screen.getByText(/17 \/ 19 ОЗ · 6 опыта/)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Раскрыть' }));
+    const intent = screen.getByLabelText(/Что намерена сделать Эйра/);
+    await user.type(intent, 'Локальный черновик не должен подменять лист');
+    expect(screen.getByRole('heading', { name: 'Эйра', level: 3 })).toBeVisible();
+    expect(screen.getByLabelText('Очки здоровья')).toHaveAttribute('aria-valuenow', '17');
+
+    await user.click(screen.getByRole('button', { name: 'Открыть полный лист' }));
+    expect(screen.getByRole('dialog', { name: 'Эйра' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Закрыть лист' })).toHaveFocus();
+    expect(screen.getByText(/Внимательный взгляд/)).toBeVisible();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Эйра' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Открыть полный лист' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(characterLauncher).toHaveFocus();
+
+    const workspace = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    expect(workspace.character.hitPoints).toEqual({ current: 17, max: 19 });
+  });
 });

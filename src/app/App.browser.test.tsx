@@ -242,4 +242,39 @@ describe('production shell browser component', () => {
     expect(after.campaignId).toBe(before.campaignId);
     await expectNoAxeViolations();
   });
+
+  it('opens Character panel, full sheet, and keeps confirmed stats immutable', async () => {
+    const harness: ScenarioHarness = createScenarioHarness({
+      manifest: firstConfirmedEventScenario(),
+      runId: crypto.randomUUID(),
+      store: new MemoryRuntimeStateStore(),
+    });
+    root.render(
+      <App
+        runtime={harness.runtime}
+        repositories={new MemoryFrontendRepositories()}
+        entry={{
+          kind: 'seeded-session',
+          identityId: 'session-player',
+          sessionId: SEEDED_IDS.sessionId,
+        }}
+      />,
+    );
+    await userEvent.click(page.getByRole('link', { name: 'Открыть игровую сессию' }));
+    await userEvent.click(page.getByRole('button', { name: 'Войти как Алексей' }));
+
+    const before = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    await userEvent.click(page.getByRole('contentinfo').getByRole('button', { name: 'Персонаж' }));
+    await expect.element(page.getByLabelText('Панель «Персонаж»')).toHaveFocus();
+    await expect.element(page.getByRole('heading', { name: 'Эйра', level: 3 })).toBeVisible();
+
+    await userEvent.click(page.getByRole('button', { name: 'Открыть полный лист' }));
+    await expect.element(page.getByRole('dialog', { name: 'Эйра' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByRole('button', { name: 'Открыть полный лист' })).toHaveFocus();
+
+    const after = await harness.runtime.session.getWorkspace(SEEDED_IDS.sessionId);
+    expect(after.character).toEqual(before.character);
+    await expectNoAxeViolations();
+  });
 });

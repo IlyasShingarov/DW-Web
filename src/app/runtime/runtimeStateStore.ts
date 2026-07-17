@@ -1,5 +1,6 @@
 import type {
   CampaignCenter,
+  CharacterSheetView,
   CompleteCharacterCommand,
   CompleteCharacterResult,
   CreateCampaignCommand,
@@ -30,6 +31,7 @@ export type RuntimeSession = {
   startedAt: string;
   sceneTitle: string;
   scene?: SceneView;
+  characterSheet?: CharacterSheetView;
   capabilities?: {
     canSubmitIntent: boolean;
   };

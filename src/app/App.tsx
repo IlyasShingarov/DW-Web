@@ -53,6 +53,7 @@ import {
   type PanelLayoutState,
 } from './workspace/panelLayout';
 import { WorkspaceLayoutAdapter } from './workspace/WorkspaceLayoutAdapter';
+import { CharacterInspector } from './workspace/CharacterInspector';
 import { SceneInspector } from './workspace/SceneInspector';
 
 export type MockIdentityOption = {
@@ -1882,13 +1883,16 @@ function SessionWorkspacePage({
       if (target?.matches('input, textarea, [contenteditable="true"]')) return;
       if (event.altKey) {
         const panelId = panelShortcutId(event.key);
-        if (panelId === 'scene') {
+        if (panelId === 'scene' || panelId === 'character') {
           event.preventDefault();
-          openSceneFromLauncher(launcherButtonRefs.current.scene ?? null);
+          openPanelFromLauncher(panelId, launcherButtonRefs.current[panelId] ?? null);
         }
         return;
       }
-      if (event.key === 'Escape' && layout.activePanelId === 'scene') {
+      if (
+        event.key === 'Escape' &&
+        (layout.activePanelId === 'scene' || layout.activePanelId === 'character')
+      ) {
         event.preventDefault();
         layoutAdapterRef.current.setPlacement('docked');
         lastLauncherRef.current?.focus();
@@ -1898,9 +1902,12 @@ function SessionWorkspacePage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [layout.activePanelId]);
 
-  function openSceneFromLauncher(button: HTMLButtonElement | null) {
+  function openPanelFromLauncher(
+    panelId: Extract<PanelId, 'scene' | 'character'>,
+    button: HTMLButtonElement | null,
+  ) {
     lastLauncherRef.current = button;
-    layoutAdapterRef.current.openOrFocus('scene');
+    layoutAdapterRef.current.openOrFocus(panelId);
     queueMicrotask(() => {
       inspectorRef.current
         ?.querySelector<HTMLElement>('.expanded-panel, .compact-panel')
@@ -2013,6 +2020,16 @@ function SessionWorkspacePage({
 
   const busy = commandState === 'submitting' || commandState === 'accepted' || commandState === 'outcome-unknown';
   const sceneOpen = layout.openPanels.includes('scene');
+  const characterOpen = layout.openPanels.includes('character');
+  const inspectorOpen = sceneOpen || characterOpen;
+  const activeInspectorId =
+    layout.activePanelId === 'character' || layout.activePanelId === 'scene'
+      ? layout.activePanelId
+      : sceneOpen
+        ? 'scene'
+        : characterOpen
+          ? 'character'
+          : null;
 
   return (
     <div className="session-shell">
@@ -2133,15 +2150,31 @@ function SessionWorkspacePage({
           </form>
         </main>
 
-        {sceneOpen && (
+        {inspectorOpen && activeInspectorId === 'scene' && (
           <SceneInspector
             scene={workspace.scene}
             expanded={layout.expanded}
             placement={layout.placement}
+            openPanels={layout.openPanels}
+            activePanelId={activeInspectorId}
             panelRef={inspectorRef}
+            onSelectPanel={(panelId) => openPanelFromLauncher(panelId as 'scene' | 'character', lastLauncherRef.current)}
             onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
             onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
             onGoToHistory={goToSceneHistoryAnchor}
+          />
+        )}
+        {inspectorOpen && activeInspectorId === 'character' && (
+          <CharacterInspector
+            character={workspace.character}
+            expanded={layout.expanded}
+            placement={layout.placement}
+            openPanels={layout.openPanels}
+            activePanelId={activeInspectorId}
+            panelRef={inspectorRef}
+            onSelectPanel={(panelId) => openPanelFromLauncher(panelId as 'scene' | 'character', lastLauncherRef.current)}
+            onPlacementChange={(placement) => layoutAdapterRef.current.setPlacement(placement)}
+            onToggleExpanded={() => layoutAdapterRef.current.toggleExpanded()}
           />
         )}
       </div>
@@ -2149,8 +2182,8 @@ function SessionWorkspacePage({
       <footer className="session-footer">
         <nav aria-label="Панели сессии">
           {PANEL_ORDER.map((panelId) => {
-            const enabled = panelId === 'scene';
-            const isActive = layout.activePanelId === panelId && sceneOpen;
+            const enabled = panelId === 'scene' || panelId === 'character';
+            const isActive = layout.activePanelId === panelId && inspectorOpen;
             return (
               <button
                 key={panelId}
@@ -2162,8 +2195,8 @@ function SessionWorkspacePage({
                 aria-current={isActive ? 'true' : undefined}
                 disabled={!enabled}
                 onClick={(event) => {
-                  if (panelId === 'scene') {
-                    openSceneFromLauncher(event.currentTarget);
+                  if (panelId === 'scene' || panelId === 'character') {
+                    openPanelFromLauncher(panelId, event.currentTarget);
                   }
                 }}
               >
@@ -2172,7 +2205,9 @@ function SessionWorkspacePage({
             );
           })}
         </nav>
-        <span>Панели · Alt+3 открывает Сцену · Esc возвращает фокус к кнопке Сцена</span>
+        <span>
+          Панели · Alt+1 открывает Персонажа · Alt+3 открывает Сцену · Esc возвращает фокус к кнопке launcher
+        </span>
       </footer>
     </div>
   );
